@@ -1,0 +1,6 @@
+# Read-only user access to Innova 5310 CarScan Inspector USB HID (1720:03e0)
+# Install:
+#   sudo cp udev/99-innova-5310.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1720", ATTRS{idProduct}=="03e0", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1720", ATTR{idProduct}=="03e0", MODE="0660", TAG+="uaccess"

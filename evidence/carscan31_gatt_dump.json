@@ -1,0 +1,91 @@
+{
+  "address": "8C:CE:4E:BC:D4:86",
+  "name": "CarScan31",
+  "interfaces": [
+    "org.freedesktop.DBus.Introspectable",
+    "org.bluez.Device1",
+    "org.freedesktop.DBus.Properties",
+    "org.bluez.Bearer.LE1",
+    "org.bluez.Bearer.BREDR1"
+  ],
+  "services": [
+    {
+      "uuid": "00001801-0000-1000-8000-00805f9b34fb",
+      "primary": true,
+      "chars": [
+        {
+          "path": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0001/char0002",
+          "service": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0001",
+          "uuid": "00002a05-0000-1000-8000-00805f9b34fb",
+          "flags": [
+            "indicate"
+          ],
+          "value_hex": null,
+          "value_ascii": null
+        }
+      ]
+    },
+    {
+      "uuid": "00001800-0000-1000-8000-00805f9b34fb",
+      "primary": true,
+      "chars": [
+        {
+          "path": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0014/char0015",
+          "service": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0014",
+          "uuid": "00002a00-0000-1000-8000-00805f9b34fb",
+          "flags": [
+            "read"
+          ],
+          "value_hex": "",
+          "value_ascii": null
+        },
+        {
+          "path": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0014/char0017",
+          "service": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0014",
+          "uuid": "00002a01-0000-1000-8000-00805f9b34fb",
+          "flags": [
+            "read"
+          ],
+          "value_hex": "0000",
+          "value_ascii": "\u0000\u0000"
+        },
+        {
+          "path": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0014/char0019",
+          "service": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0014",
+          "uuid": "00002aa6-0000-1000-8000-00805f9b34fb",
+          "flags": [
+            "read"
+          ],
+          "value_hex": "00",
+          "value_ascii": "\u0000"
+        }
+      ]
+    },
+    {
+      "uuid": "0000ffe0-0000-1000-8000-00805f9b34fb",
+      "primary": true,
+      "chars": [
+        {
+          "path": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0028/char0029",
+          "service": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0028",
+          "uuid": "0000ffe4-0000-1000-8000-00805f9b34fb",
+          "flags": [
+            "notify"
+          ],
+          "value_hex": null,
+          "value_ascii": null
+        },
+        {
+          "path": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0028/char002c",
+          "service": "/org/bluez/hci0/dev_8C_CE_4E_BC_D4_86/service0028",
+          "uuid": "0000ffe9-0000-1000-8000-00805f9b34fb",
+          "flags": [
+            "write"
+          ],
+          "value_hex": null,
+          "value_ascii": null
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+evidence/refs/*.pdf
+evidence/refs/*.exe
+evidence/refs/*.pkg
+*.btsnoop
+*.log

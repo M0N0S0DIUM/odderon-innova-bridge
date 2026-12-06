@@ -1,0 +1,133 @@
+"""CLI entry point for odderon-innova-bridge (strictly read-only)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from .ble_transport import dump_ble_gatt, passive_ble_listen, scan_innova_ble
+from .capture import PacketLogger, decode_captured_event, iter_btsnoop_att_events, load_capture_jsonl
+from .hid_protocol import decode_hid_report_descriptor
+from .mqtt_pub import publish_json
+from .usb_transport import discover_usb_devices, read_usb_system_info
+
+
+def _emit(payload: Any, mqtt_broker: str | None = None, mqtt_topic: str | None = None) -> None:
+    print(json.dumps(payload, indent=2))
+    if mqtt_broker and mqtt_topic:
+        publish_json(mqtt_broker, mqtt_topic, payload if isinstance(payload, dict) else {"data": payload})
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="innova-bridge",
+        description="Read-only USB HID & BLE interoperability CLI for Innova 5310 CarScan Inspector.",
+    )
+    p.add_argument("--mqtt-broker", help="Optional MQTT broker host to publish JSON result")
+    p.add_argument("--mqtt-topic", default="odderon/innova/5310", help="MQTT topic (default: odderon/innova/5310)")
+    p.add_argument("--log-packets", help="Optional JSONL path to log raw TX/RX packets")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    d = sub.add_parser("discover", help="Discover Innova 5310 over USB sysfs and BLE advertisements")
+    d.add_argument("--ble-timeout", type=float, default=5.0)
+    d.add_argument("--skip-ble", action="store_true")
+
+    u = sub.add_parser("usb-info", help="Read verified USB HID SystemInfo (0x04) & CustomerId (0x63)")
+    u.add_argument("--hidraw", help="Explicit /dev/hidrawX path")
+
+    hd = sub.add_parser("decode-hid", help="Decode an Innova HID report descriptor from hex file or hex string")
+    hd.add_argument("source", help="Path to .hex file or raw hex string")
+
+    bs = sub.add_parser("ble-scan", help="Scan for Innova CarScan BLE advertisements")
+    bs.add_argument("--timeout", type=float, default=6.0)
+    bs.add_argument("--all", action="store_true", help="Include non-Innova BLE devices")
+
+    bg = sub.add_parser("ble-gatt", help="Connect via BlueZ Bearer.LE1 and dump GATT table (read-only)")
+    bg.add_argument("address", help="BLE MAC address (e.g. 8C:CE:4E:BC:D4:86)")
+    bg.add_argument("--timeout", type=float, default=8.0)
+
+    bl = sub.add_parser("ble-listen", help="Passively subscribe to 0xFFE4 notifications (writes zero bytes)")
+    bl.add_argument("address", help="BLE MAC address")
+    bl.add_argument("--duration", type=float, default=10.0)
+
+    rp = sub.add_parser("replay", help="Decode an offline JSONL packet capture")
+    rp.add_argument("jsonl_path", help="Path to packet capture JSONL")
+
+    bt = sub.add_parser("parse-btsnoop", help="Extract 0xFFE4/0xFFE9 ATT frames from Android btsnoop_hci.log")
+    bt.add_argument("btsnoop_path", help="Path to btsnoop_hci.log")
+    bt.add_argument("--out-jsonl", help="Write extracted ATT events to JSONL")
+    bt.add_argument("--all-handles", action="store_true", help="Include all ATT handles, not just 0x0029/0x002c")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    logger = PacketLogger(args.log_packets) if args.log_packets else None
+
+    if args.cmd == "discover":
+        usb_devs = [d.to_dict() for d in discover_usb_devices()]
+        ble_devs = [] if args.skip_ble else [b.to_dict() for b in asyncio.run(scan_innova_ble(timeout=args.ble_timeout))]
+        _emit({"usb": usb_devs, "ble": ble_devs}, args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "usb-info":
+        info = read_usb_system_info(hidraw_path=args.hidraw, logger=logger)
+        _emit(info.to_dict(), args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "decode-hid":
+        src = Path(args.source)
+        hex_str = src.read_text(encoding="utf-8").strip() if src.exists() else args.source.strip()
+        raw = bytes.fromhex(hex_str.replace(" ", "").replace("\n", ""))
+        specs = decode_hid_report_descriptor(raw)
+        _emit(
+            {
+                "length_bytes": len(raw),
+                "reports": [
+                    {"report_id": f"0x{s.report_id:02x}", "kind": s.kind, "payload_bytes": s.payload_bytes}
+                    for s in specs
+                ],
+            }
+        )
+        return 0
+
+    if args.cmd == "ble-scan":
+        devs = [d.to_dict() for d in asyncio.run(scan_innova_ble(timeout=args.timeout, all_devices=args.all))]
+        _emit({"ble": devs}, args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "ble-gatt":
+        dump = asyncio.run(dump_ble_gatt(args.address, timeout=args.timeout))
+        _emit(dump, args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "ble-listen":
+        frames = asyncio.run(passive_ble_listen(args.address, duration_s=args.duration, logger=logger))
+        _emit({"address": args.address, "frames": frames}, args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "replay":
+        events = load_capture_jsonl(args.jsonl_path)
+        decoded = [decode_captured_event(e) for e in events]
+        _emit({"count": len(decoded), "events": decoded}, args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "parse-btsnoop":
+        handles = set() if args.all_handles else None
+        events = list(iter_btsnoop_att_events(args.btsnoop_path, handles=handles))
+        if args.out_jsonl:
+            out = Path(args.out_jsonl)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("\n".join(json.dumps(e.to_dict()) for e in events) + ("\n" if events else ""), encoding="utf-8")
+        _emit({"count": len(events), "events": [e.to_dict() for e in events[:50]]})
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

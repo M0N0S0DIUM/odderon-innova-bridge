@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "odderon-innova-bridge"
+version = "0.1.0"
+description = "Read-only USB HID & BLE research bridge for Innova 5310 CarScan Inspector"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "bleak>=0.22",
+    "dbus-fast>=2.0",
+    "paho-mqtt>=2.0",
+    "pyusb>=1.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+innova-bridge = "odderon_innova_bridge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
