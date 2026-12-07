@@ -126,6 +126,8 @@ static int      g_car_linked_beeped = 0;
 static int      g_elm_echo = 0;
 static int      g_elm_headers = 0;
 static int      g_elm_spaces = 1;
+static int      g_proto_locked = 0;
+static uint32_t g_last_wireless_ms = 0;
 static uint32_t g_elm_tx_id = 0;       /* 0 = default functional broadcast, else ATSH override */
 static int      g_elm_tx_ext = 0;
 
@@ -585,6 +587,10 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
         uint8_t ptype = (uint8_t)(d[0] >> 4);
 
         if (ptype == 0 && (d[1] == exp_pos || (d[1] == 0x7F && dlc >= 4 && d[2] == svc))) {
+            /* Filter out stray standalone-poller Mode 01 replies for a different PID */
+            if (svc == 0x01 && req_len >= 2 && d[1] == exp_pos && (dlc < 3 || d[2] != req_bytes[1])) {
+                continue;
+            }
             uint8_t flen = (uint8_t)(d[0] & 0x0FU);
             if (flen > 7) flen = 7;
             if (n_out < max_out) {
@@ -949,6 +955,7 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
     }
     cmd[len] = '\0';
     if (len == 0) return;
+    g_last_wireless_ms = g_ms;
 
     char reply[160];
     int rp = 0;
@@ -976,6 +983,9 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         if (cmd[2] == 'Z' || cmd[2] == 'I') {
             body = "ELM327 v1.5";
             g_elm_echo = 0; g_elm_headers = 0; g_elm_spaces = 1; g_elm_tx_id = 0;
+            if (cmd[2] == 'Z') g_proto_locked = 0;
+        } else if (cmd[2] == '@' && cmd[3] == '1') {
+            body = "Odderon 5310 ELM327";
         } else if (cmd[2] == 'D' && cmd[3] == '\0') {
             g_elm_echo = 0; g_elm_headers = 0; g_elm_spaces = 1; g_elm_tx_id = 0;
         } else if (cmd[2] == 'E') {
@@ -997,18 +1007,21 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
             } else {
                 g_elm_tx_id = 0;
             }
-        } else if (cmd[2] == 'S' && cmd[3] != 'P') {
-            g_elm_spaces = (cmd[3] != '0');
+        } else if (cmd[2] == 'S' && (cmd[3] == '0' || cmd[3] == '1')) {
+            g_elm_spaces = (cmd[3] == '1');
         } else if (cmd[2] == 'S' && cmd[3] == 'P') {
-            if (cmd[4] == '6') g_proto_idx = 1;      /* 500k 11-bit */
-            else if (cmd[4] == '7') g_proto_idx = 0; /* 500k 29-bit */
-            else if (cmd[4] == '8') g_proto_idx = 3; /* 250k 11-bit */
-            else if (cmd[4] == '9') g_proto_idx = 2; /* 250k 29-bit */
+            if (cmd[4] == '0') { g_proto_locked = 0; }
+            else if (cmd[4] == '6') { g_proto_idx = 1; g_proto_locked = 1; } /* 500k 11-bit */
+            else if (cmd[4] == '7') { g_proto_idx = 0; g_proto_locked = 1; } /* 500k 29-bit */
+            else if (cmd[4] == '8') { g_proto_idx = 3; g_proto_locked = 1; } /* 250k 11-bit */
+            else if (cmd[4] == '9') { g_proto_idx = 2; g_proto_locked = 1; } /* 250k 29-bit */
         } else if (cmd[2] == 'D' && cmd[3] == 'P' && cmd[4] == 'N') {
             body = (g_proto_idx == 0) ? "A7" : (g_proto_idx == 1 ? "A6" : (g_proto_idx == 2 ? "A9" : "A8"));
         } else if (cmd[2] == 'D' && cmd[3] == 'P') {
-            body = ((g_proto_idx & 1U) == 0U) ? "AUTO, ISO 15765-4 (CAN 29/500)"
-                                              : "AUTO, ISO 15765-4 (CAN 11/500)";
+            body = (g_proto_idx == 0) ? "AUTO, ISO 15765-4 (CAN 29/500)"
+                 : (g_proto_idx == 1) ? "AUTO, ISO 15765-4 (CAN 11/500)"
+                 : (g_proto_idx == 2) ? "AUTO, ISO 15765-4 (CAN 29/250)"
+                                      : "AUTO, ISO 15765-4 (CAN 11/250)";
         } else if (cmd[2] == 'R' && cmd[3] == 'V') {
             /* Return live 12V bus voltage from OBD if known */
             uint32_t mv = g_obd.has_vbus ? g_obd.vbus_mv : 12600U;
@@ -1065,9 +1078,11 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         n = obd_query_id_sync(g_elm_tx_id, g_elm_tx_ext, req, rlen, resps, 4, 160);
     } else {
         n = obd_query_sync(req, rlen, ext29, resps, 4, 150);
-        if (n == 0 && !g_can_mscan) {
-            /* Auto-fallback across all 4 CAN protocols (500k 29b/11b, 250k 29b/11b) */
-            for (uint8_t try_i = 0; try_i < 4 && n == 0; try_i++) {
+        if (n > 0) {
+            g_proto_locked = 1;
+        } else if (!g_can_mscan && !g_proto_locked && g_rx_frames == 0U) {
+            /* Auto-fallback across all 4 CAN protocols only before bus protocol is locked */
+            for (uint8_t try_i = 0; try_i < 3 && n == 0; try_i++) {
                 uint8_t p = (uint8_t)((g_proto_idx + 1U + try_i) & 3U);
                 uint32_t br = (p >= 2) ? 250000U : 500000U;
                 if (br != g_can_bitrate) {
@@ -1075,7 +1090,12 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
                     if (!can1_open(4, br)) continue;
                 }
                 n = obd_query_sync(req, rlen, ((p & 1U) == 0U), resps, 4, 120);
-                if (n > 0) g_proto_idx = p;
+                if (n > 0) { g_proto_idx = p; g_proto_locked = 1; }
+            }
+            if (n == 0) {
+                /* Restore preferred bitrate if no bus replied */
+                uint32_t br = (g_proto_idx >= 2) ? 250000U : 500000U;
+                if (br != g_can_bitrate) { can1_close(); can1_open(4, br); }
             }
         }
     }
@@ -1283,6 +1303,10 @@ static void handle_slcan_line(const char *s, int len) {
 static void poll_standalone_obd(void) {
     if (usb_cdc_is_configured() || g_host_control) {
         if (g_auto_obd) { g_auto_obd = 0; can1_close(); }
+        return;
+    }
+    /* Yield CAN bus while a phone/ELM327 wireless client is actively polling (TFT still updates via snoop) */
+    if (g_last_wireless_ms != 0U && (g_ms - g_last_wireless_ms) < 3000U) {
         return;
     }
     if (!g_auto_obd) {

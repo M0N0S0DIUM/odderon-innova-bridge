@@ -260,16 +260,18 @@ void esp32_poll(uint32_t now_ms) {
     }
 
     static const struct { const char *cmd; uint32_t wait_ms; } SEQ[] = {
-        { "ATE0",                                           150 },
-        { "AT+CWMODE=2",                                    250 },
-        { "AT+CWSAP=\"Odderon-5310\",\"odderon5310\",6,3",  750 },
-        { "AT+CIPMUX=1",                                    200 },
-        { "AT+CIPSERVER=1,35000",                           250 },
-        { "AT+BLEINIT=2",                                   450 },
-        { "AT+BLENAME=\"Odderon5310\"",                     200 },
-        { "AT+BLEGATTSSRVCRE",                              250 },
-        { "AT+BLEGATTSSRVSTART",                            250 },
-        { "AT+BLEADVSTART",                                 250 },
+        { "ATE0",                                                                  150 },
+        { "AT+CWMODE=2",                                                           250 },
+        { "AT+CWSAP=\"Odderon-5310\",\"odderon5310\",6,3",                         750 },
+        { "AT+CIPMUX=1",                                                           200 },
+        { "AT+CIPSERVER=1,35000",                                                  250 },
+        { "AT+BLEINIT=2",                                                          450 },
+        { "AT+BLENAME=\"Odderon5310\"",                                            200 },
+        { "AT+BLEGATTSSRVCRE",                                                     250 },
+        { "AT+BLEGATTSSRVSTART",                                                   250 },
+        /* Flags (LE Gen Disc, no BR/EDR) + Complete Name "Odderon5310" + 16-bit UUID 0xFFE0 */
+        { "AT+BLEADVDATA=\"0201060C094F646465726F6E353331300303E0FF\"",            200 },
+        { "AT+BLEADVSTART",                                                        250 },
     };
     const uint8_t nsteps = (uint8_t)(sizeof(SEQ) / sizeof(SEQ[0]));
 
