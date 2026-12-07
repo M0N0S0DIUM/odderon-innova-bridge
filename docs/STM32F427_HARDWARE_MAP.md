@@ -32,10 +32,19 @@ All findings below were captured directly from physical hardware (PCB silkscreen
     - **`PA7` (`SPI1_MOSI`, AF5)** → **`TP20`**
     - **`PA6` (`SPI1_MISO`, AF5)** → **`TP19`**
     - **`PE3` (`SPI1_CS`, active-low GPIO OUT, pin 3)** → **`TP18`**
-  - **Decoded `CARMD 52-1001-L` HS-CAN (OBD-II pins 6 & 14) SPI1 protocol** (`evidence/5310_u6_spi1_12v_capture.txt`, verified live on hardware):
+  - **Decoded `CARMD 52-1001-L` HS-CAN (OBD-II pins 6 & 14) SPI1 protocol** (`evidence/5310_u6_spi1_12v_capture.txt`, verified bidirectionally on physical OBD-II pins 6 & 14 with Nucleo-G491RE):
     - 16-bit SPI Mode 0 (`CPOL=0, CPHA=0`), active-low `PE3` (`CS`), format **`[R/W:1][ADDR:7][DATA:8]`** (`0x8000` = Read, `0x0000` = Write; MISO returns `0x00xx` / `0xFFxx`).
-    - Exact verified HS-CAN enable sequence: `r07=0x80->0x00`, **`r06=0x02` (enables U6 transceiver RX/TX path)**, `r00=0xB4`, `r01=0x1C`, `r02=0x03->0x04->0x64`, `r03=0x04`, `r04=0x04`.
-    - Verified live readback on physical `U6`: `r0B=0x000A`, `r00..r07=[B4, 1C, 64, 04, 04, 20, 02, 00]` and physical `PA12->U6->PA11` echo (`tx1->rx1`, `tx0->rx0`, `tx1->rx1`).
+    - **Crosspoint Pin-Mux Architecture (verified live on pins 6 & 14):**
+      - `r00[3:0]` = Mux A OBD-II pin select (`0x1`=Pin 2 J1850+, **`0x3`=Pin 6 HS-CANH**, `0x4`=Pin 7 K-Line).
+      - `r01[3:0]` = Mux B OBD-II pin select (`0x7`=Pin 10 J1850-, **`0xB`=Pin 14 HS-CANL**, `0xC`=Pin 15 L-Line).
+      - `r07=0x80` = Soft reset (`r00=0x0F, r01=0x0F, r02=0x03, r03=0x00, r04=0x00, r05=0x20, r06=0x01`).
+      - `r06=0x02` = Enable HS-CAN transceiver RX/TX path (`bit 1`=RX enable, `bit 0`=TX disable/standby).
+    - **Exact verified HS-CAN enable sequence (stock Burst #4, OBD-II Pins 6 & 14):**
+      - `r07=0x80->0x00`, `r06=0x00->0x02`, `r00=0x8F->0x9F->0x93`, `r01=0x1F->0x1B`.
+      - *(Note: stock Burst #0 `r00=0xB4, r01=0x1C, r02=0x64, r03=0x04, r04=0x04` routes OBD-II Pins 7 & 15 for ISO 9141 / KWP2000 K-Line + L-Line, NOT HS-CAN!)*
+    - Verified live on physical OBD-II plug pins 6 (`CANH`) & 14 (`CANL`):
+      - Idle recessive: `CANH ≈ 2.5V`, `CANL ≈ 2.5V`; `PA12=0` dominant drives `CANH ≈ 3.5V`, `CANL ≈ 1.5V` (`PU=0`) directly on pins 6 & 14.
+      - External `+3.3V` differential dominant on pins 6 & 14 drives `PA11` (`CAN1_RX`) `1 -> 0` and triggers real `CAN1` Listen-Only RX activity (`REC` increments); inverted `-3.3V` leaves `PA11=1`.
   - **`CAN1`** (verified live in 2024 Honda Accord, `evidence/5310_car_periph_snapshot.json`):
     - **`PA11` (`AF9`) = `CAN1_RX`**, **`PA12` (`AF9`) = `CAN1_TX`** (completely independent of USB-C `PB14/PB15`!)
     - **`CAN1_BTR = 0x00380005`** → **`500,000 bps`** (`BRP=6, TS1=9, TS2=4, SJW=1` @ `42 MHz` APB1)

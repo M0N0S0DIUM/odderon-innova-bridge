@@ -169,19 +169,23 @@ static void u6_write_reg(uint8_t reg, uint8_t val) {
 }
 
 static void u6_init_hscan(void) {
-    /* Exact verified CARMD 52-1001-L HS-CAN (OBD-II pins 6 & 14) init sequence:
-     * r06=0x02 enables the U6 transceiver RX/TX path (PA11 CAN1_RX goes recessive HIGH). */
+    /* Exact verified CARMD 52-1001-L HS-CAN (OBD-II pins 6 & 14) init sequence
+     * (stock SPI1 Burst #4, verified bidirectionally on physical OBD-II pins 6 & 14):
+     *   - r07=0x80->0x00 : soft reset
+     *   - r06=0x00->0x02 : enable HS-CAN transceiver RX/TX path
+     *   - r00=0x93       : HS-CAN Mux A -> OBD-II Pin 6  (CANH, pin index 0x3)
+     *   - r01=0x1B       : HS-CAN Mux B -> OBD-II Pin 14 (CANL, pin index 0xB)
+     */
     g_u6_status = u6_read_reg(0x0B);
     u6_write_reg(0x07, 0x80);
     u6_write_reg(0x07, 0x00);
+    u6_write_reg(0x06, 0x00);
     u6_write_reg(0x06, 0x02);
-    u6_write_reg(0x00, 0xB4);
-    u6_write_reg(0x01, 0x1C);
-    u6_write_reg(0x02, 0x03);
-    u6_write_reg(0x02, 0x04);
-    u6_write_reg(0x02, 0x64);
-    u6_write_reg(0x03, 0x04);
-    u6_write_reg(0x04, 0x04);
+    u6_write_reg(0x00, 0x8F);
+    u6_write_reg(0x00, 0x9F);
+    u6_write_reg(0x00, 0x93);
+    u6_write_reg(0x01, 0x1F);
+    u6_write_reg(0x01, 0x1B);
     g_u6_status = u6_read_reg(0x0B);
     for (uint8_t r = 0; r < 8; r++) {
         g_u6_regs[r] = u6_read_reg(r);
@@ -190,6 +194,7 @@ static void u6_init_hscan(void) {
 
 /* ---- CAN1 Driver (PA11 RX, PA12 TX, AF9, APB1 = 42 MHz) ---- */
 static void can1_close(void) {
+    CAN1_TSR = (1UL << 7) | (1UL << 15) | (1UL << 23); /* Abort any pending TX */
     CAN1_MCR |= (1UL << 0); /* INRQ */
     g_can_open = 0;
 }
@@ -240,8 +245,8 @@ static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const u
     if (g_can_open != 2) return 0; /* Only allowed in Read-Only OBD mode (never in Listen-Only) */
     if (dlc < 2 || dlc > 8) return 0;
 
-    /* Standard 11-bit functional OBD-II request (0x7DF) or 29-bit functional (0x18DB33F1) */
-    if ((!ext && id == 0x7DFUL) || (ext && id == 0x18DB33F1UL)) {
+    /* Standard 11-bit functional OBD-II request (0x7DF) or 29-bit functional (0x18DB33F1) or physical Honda PCM (0x18DA10F1) */
+    if ((!ext && id == 0x7DFUL) || (ext && (id == 0x18DB33F1UL || id == 0x18DA10F1UL))) {
         /* Allow ONLY read-only SAE J1979 Mode 01 (live data), Mode 03 (read DTCs), Mode 09 (VIN/cal) */
         uint8_t pci_len = d[0];
         uint8_t svc = d[1];
@@ -290,7 +295,7 @@ static int hex_nibble(char c) {
 static void emit_status_json(void) {
     g_u6_status = u6_read_reg(0x0B);
     for (uint8_t r = 0; r < 8; r++) g_u6_regs[r] = u6_read_reg(r);
-    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.1\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
+    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.2\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
     usb_cdc_puts(g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly"));
     usb_cdc_puts("\",\"bitrate\":");
     usb_cdc_puts(g_can_bitrate == 250000U ? "250000" : "500000");
@@ -484,9 +489,10 @@ int main(void) {
     /* SPI1: 16-bit Master, Mode 0, BR=/32 (2.625 MHz @ 84 MHz APB2), SSM|SSI|SPE -> 0x0B64 */
     SPI1_CR1 = 0x0B64UL;
 
-    /* CAN1: PA11 RX, PA12 TX -> AF9 */
+    /* CAN1: PA11 RX, PA12 TX -> AF9 with pull-up (matches stock car snapshot) */
     gpio_set_mode(GPIOA, 11, 2); gpio_set_af(GPIOA, 11, 9); GPIOA->OSPEEDR |= (2UL << 22);
     gpio_set_mode(GPIOA, 12, 2); gpio_set_af(GPIOA, 12, 9); GPIOA->OSPEEDR |= (2UL << 24);
+    GPIOA->PUPDR = (GPIOA->PUPDR & ~(0xFUL << 22)) | (0x5UL << 22);
 
     /* Wake U6 into HS-CAN (OBD-II pins 6 & 14) and bring up USB-C CDC */
     u6_init_hscan();
