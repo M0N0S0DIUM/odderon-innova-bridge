@@ -26,6 +26,7 @@ from .slcan_bridge import (
     query_can_status,
     read_obd_dtcs,
     read_obd_vin,
+    scan_all_systems_readonly,
     set_5310_view,
     sniff_can_listen_only,
     stream_obd_mode01,
@@ -130,6 +131,12 @@ def build_parser() -> argparse.ArgumentParser:
     cvin.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
     cvin.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
     cvin.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    csa = sub.add_parser("can-scan-all", help="Full read-only All-System scan (OBD 01/03/07/0A/09 + UDS 0x19 across ECUs)")
+    csa.add_argument("--bitrate", type=int, default=500000, choices=[125000, 250000, 500000])
+    csa.add_argument("--std11", action="store_true", help="Use 11-bit standard CAN IDs (Toyota/Ford/GM/VW/etc.)")
+    csa.add_argument("--mscan", action="store_true", help="Use MS-CAN OBD-II pins 3 & 11 (default: HS-CAN pins 6 & 14)")
+    csa.add_argument("--port", help="Explicit /dev/ttyACMx path")
 
     cv = sub.add_parser("can-view", help="Switch the 5310 TFT LCD view (cluster/monitor/dtcs/wireless/toggle)")
     cv.add_argument("view", choices=["cluster", "monitor", "dtcs", "wireless", "toggle"])
@@ -288,6 +295,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "can-vin":
         _emit(
             read_obd_vin(bitrate=args.bitrate, extended_29bit=not args.std11, port=args.port),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-scan-all":
+        _emit(
+            scan_all_systems_readonly(
+                bitrate=args.bitrate,
+                extended_29bit=not args.std11,
+                mscan=args.mscan,
+                port=args.port,
+            ),
             args.mqtt_broker,
             args.mqtt_topic,
         )

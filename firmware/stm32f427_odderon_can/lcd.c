@@ -341,11 +341,11 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
         lcd_draw_str(18, 174, "LAST CAN FRAME  (LD:CLU DTC S:WIFI)", COL_MUTED, COL_CARD, 1);
         lcd_draw_str(18, 192, "WAITING FOR VEHICLE CAN...", COL_MUTED, COL_CARD, 1);
     } else if (view == 2) {
-        /* View 2: OBD-II DTC & MIL Readiness Scanner */
+        /* View 2: All-System OBD-II + UDS 0x19 DTC & MIL Scanner */
         lcd_draw_box(8, 40, 304, 42, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 88, 304, 114, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "ENTER:RESCAN  ERASE:MUTE(LOCKED)", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "ENTER:SCAN  ERASE:CLR  UP/DN:SCRL", COL_MUTED, COL_CARD, 1);
     } else {
         /* View 3: ESP32 Wi-Fi AP & Bluetooth BLE Bridge */
         lcd_draw_box(8, 40, 304, 84, COL_CARD, COL_BORDER);
@@ -564,50 +564,106 @@ static void update_monitor_view(int can_mode, int auto_obd, uint32_t bitrate,
     }
 }
 
+static const char *dtc_family_hint(const char *code) {
+    char c0 = code[0], c1 = code[1], c2 = code[2];
+    if (c0 == 'U') return "CAN/COMM";
+    if (c0 == 'C') return "ABS/CHAS";
+    if (c0 == 'B') return "BODY/SRS";
+    if (c0 == 'P') {
+        if (c1 == '0' && c2 == '3') return "MISFIRE";
+        if (c1 == '0' && c2 == '4') return "EVAP/CAT";
+        if (c1 == '0' && c2 == '1') return "FUEL/AIR";
+        if (c1 == '0' && c2 == '2') return "INJECTOR";
+        if (c1 == '0' && c2 == '7') return "TRANS";
+        if (c1 == '0' && c2 == 'A') return "HYB/HV";
+        return "POWRTRN";
+    }
+    return "FAULT";
+}
+
 static void update_dtc_view(const dtc_state_t *dtcs) {
     uint32_t key = ((uint32_t)dtcs->has_mil) | ((uint32_t)dtcs->mil_on << 1)
-                 | ((uint32_t)dtcs->scanning << 2) | ((uint32_t)dtcs->stored_cnt << 8)
-                 | ((uint32_t)dtcs->pending_cnt << 16) | ((uint32_t)dtcs->total_listed << 24);
+                 | ((uint32_t)dtcs->scanning << 2) | ((uint32_t)dtcs->confirm_erase << 3)
+                 | ((uint32_t)dtcs->erase_done_flag << 4)
+                 | ((uint32_t)dtcs->stored_cnt << 6)
+                 | ((uint32_t)dtcs->pending_cnt << 11) | ((uint32_t)dtcs->uds_cnt << 16)
+                 | ((uint32_t)dtcs->modules_found << 21) | ((uint32_t)dtcs->scroll_top << 26);
     if (key == g_c_dtc) return;
     g_c_dtc = key;
 
     /* Summary bar */
     lcd_fill_rect(12, 44, 296, 34, COL_CARD);
-    const char *mstr = dtcs->scanning ? "SCANNING" : (!dtcs->has_mil ? "MIL: --" : (dtcs->mil_on ? "MIL: ON" : "MIL: OFF"));
-    uint16_t mcol = dtcs->scanning ? COL_CYAN : (!dtcs->has_mil ? COL_MUTED : (dtcs->mil_on ? COL_RED : COL_GREEN));
+    const char *mstr = dtcs->scanning ? "SCANNING"
+                     : (dtcs->confirm_erase ? "CONFIRM!"
+                     : (!dtcs->has_mil && dtcs->modules_found == 0 ? "MIL: --"
+                     : (dtcs->mil_on ? "MIL: ON" : "MIL: OFF")));
+    uint16_t mcol = dtcs->scanning ? COL_CYAN
+                  : (dtcs->confirm_erase ? COL_RED
+                  : (!dtcs->has_mil && dtcs->modules_found == 0 ? COL_MUTED
+                  : (dtcs->mil_on ? COL_RED : COL_GREEN)));
     lcd_draw_str(16, 54, mstr, mcol, COL_CARD, 2);
 
-    char cbuf[32];
-    lcd_draw_str(138, 48, "STORED:", COL_MUTED, COL_CARD, 1);
+    char cbuf[16];
+    lcd_draw_str(132, 48, "OBD:", COL_MUTED, COL_CARD, 1);
     fmt_u32_dec(dtcs->stored_cnt, cbuf, 1);
-    lcd_draw_str(184, 48, cbuf, dtcs->stored_cnt ? COL_RED : COL_GREEN, COL_CARD, 1);
+    lcd_draw_str(158, 48, cbuf, dtcs->stored_cnt ? COL_RED : COL_GREEN, COL_CARD, 1);
 
-    lcd_draw_str(224, 48, "PEND:", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(186, 48, "PND:", COL_MUTED, COL_CARD, 1);
     fmt_u32_dec(dtcs->pending_cnt, cbuf, 1);
-    lcd_draw_str(258, 48, cbuf, dtcs->pending_cnt ? COL_AMBER : COL_GREEN, COL_CARD, 1);
+    lcd_draw_str(212, 48, cbuf, dtcs->pending_cnt ? COL_AMBER : COL_GREEN, COL_CARD, 1);
 
-    lcd_draw_str(138, 64, "PERM:", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(242, 48, "UDS:", COL_MUTED, COL_CARD, 1);
+    fmt_u32_dec(dtcs->uds_cnt, cbuf, 1);
+    lcd_draw_str(268, 48, cbuf, dtcs->uds_cnt ? COL_RED : COL_GREEN, COL_CARD, 1);
+
+    lcd_draw_str(132, 64, "ECUS:", COL_MUTED, COL_CARD, 1);
+    fmt_u32_dec(dtcs->modules_found, cbuf, 1);
+    lcd_draw_str(164, 64, cbuf, dtcs->modules_found ? COL_CYAN : COL_MUTED, COL_CARD, 1);
+
+    lcd_draw_str(206, 64, "PRM:", COL_MUTED, COL_CARD, 1);
     fmt_u32_dec(dtcs->perm_cnt, cbuf, 1);
-    lcd_draw_str(172, 64, cbuf, dtcs->perm_cnt ? COL_AMBER : COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(232, 64, cbuf, dtcs->perm_cnt ? COL_AMBER : COL_MUTED, COL_CARD, 1);
 
-    /* DTC list body */
+    /* Body: 2-step hardware ERASE confirmation overlay, scanning, clear, or scrollable DTCs */
     lcd_fill_rect(12, 92, 296, 106, COL_CARD);
-    if (dtcs->scanning) {
-        lcd_draw_centered(160, 134, "SCANNING MODES 01/03/07/0A...", COL_CYAN, COL_CARD, 1);
-    } else if (!dtcs->has_mil && dtcs->total_listed == 0) {
-        lcd_draw_centered(160, 126, "NO SCAN YET", COL_AMBER, COL_CARD, 2);
+    if (dtcs->confirm_erase) {
+        lcd_draw_box(16, 94, 288, 102, COL_HEADER, COL_RED);
+        lcd_draw_centered(160, 104, "CLEAR ALL DTCS?", COL_RED, COL_HEADER, 2);
+        lcd_draw_centered(160, 128, "IGNITION ON / ENGINE OFF", COL_AMBER, COL_HEADER, 1);
+        lcd_draw_centered(160, 148, "PRESS ENTER TO CONFIRM", COL_WHITE, COL_HEADER, 1);
+        lcd_draw_centered(160, 166, "ANY OTHER KEY TO CANCEL", COL_GREEN, COL_HEADER, 1);
+        lcd_draw_centered(160, 182, "AUTO-CANCEL IN 6 SEC", COL_MUTED, COL_HEADER, 1);
+    } else if (dtcs->scanning) {
+        lcd_draw_centered(160, 126, "ALL-SYSTEM SCAN...", COL_CYAN, COL_CARD, 2);
+        lcd_draw_centered(160, 156, "OBD 03/07/0A + UDS 19 ALL MODS", COL_MUTED, COL_CARD, 1);
+    } else if (dtcs->erase_done_flag) {
+        lcd_draw_centered(160, 124, "DTCS CLEARED", COL_GREEN, COL_CARD, 2);
+        lcd_draw_centered(160, 154, "MODE 04 + UDS 14 SENT", COL_MUTED, COL_CARD, 1);
+    } else if (!dtcs->has_mil && dtcs->modules_found == 0 && dtcs->total_listed == 0) {
+        lcd_draw_centered(160, 124, "READY TO SCAN", COL_AMBER, COL_CARD, 2);
         lcd_draw_centered(160, 154, "PLUG IN CAR & PRESS ENTER", COL_MUTED, COL_CARD, 1);
     } else if (dtcs->total_listed == 0) {
-        lcd_draw_centered(160, 124, "ALL CLEAR", COL_GREEN, COL_CARD, 3);
-        lcd_draw_centered(160, 160, "0 STORED / PENDING / PERM DTCS", COL_MUTED, COL_CARD, 1);
+        lcd_draw_centered(160, 120, "ALL CLEAR", COL_GREEN, COL_CARD, 3);
+        lcd_draw_centered(160, 158, "0 OBD + 0 UDS MODULE FAULTS", COL_MUTED, COL_CARD, 1);
     } else {
-        for (uint8_t i = 0; i < dtcs->total_listed && i < MAX_STORED_DTCS; i++) {
-            uint16_t col_i = i % 3U;
-            uint16_t row_i = i / 3U;
-            uint16_t x = (uint16_t)(18U + col_i * 98U);
-            uint16_t y = (uint16_t)(98U + row_i * 25U);
-            uint16_t col = (dtcs->list[i].kind == 3) ? COL_RED : COL_AMBER;
-            lcd_draw_str(x, y, dtcs->list[i].code, col, COL_CARD, 2);
+        /* Show 4 rows x 1 rich line each (code + ECU hex + subsystem hint + kind) */
+        for (uint8_t row = 0; row < 4U; row++) {
+            uint8_t idx = (uint8_t)(dtcs->scroll_top + row);
+            if (idx >= dtcs->total_listed) break;
+            uint16_t y = (uint16_t)(98U + row * 25U);
+            const dtc_entry_t *e = &dtcs->list[idx];
+            uint16_t col = (e->kind == 3 || e->kind == 19) ? COL_RED : COL_AMBER;
+            lcd_draw_str(18, y, e->code, col, COL_CARD, 2);
+
+            char meta[24];
+            meta[0] = 'E'; meta[1] = 'C'; meta[2] = 'U'; meta[3] = ':';
+            fmt_u32_hex(e->ecu_tag, &meta[4], 2);
+            meta[6] = ' '; meta[7] = '\0';
+            lcd_draw_str(136, (uint16_t)(y + 4), meta, COL_CYAN, COL_CARD, 1);
+            lcd_draw_str(182, (uint16_t)(y + 4), dtc_family_hint(e->code), COL_MUTED, COL_CARD, 1);
+
+            const char *ktag = (e->kind == 3) ? "STR" : (e->kind == 7 ? "PND" : (e->kind == 10 ? "PRM" : (e->kind == 19 ? "UDS" : "UPN")));
+            lcd_draw_str(264, (uint16_t)(y + 4), ktag, col, COL_CARD, 1);
         }
     }
 }

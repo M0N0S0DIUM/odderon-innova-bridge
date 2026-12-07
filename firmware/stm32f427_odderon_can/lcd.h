@@ -6,11 +6,12 @@
 
 typedef signed short int16_t;
 
-#define MAX_STORED_DTCS 12
+#define MAX_STORED_DTCS 24
 
 typedef struct {
-    char    code[6];   /* e.g. "P0301" */
-    uint8_t kind;      /* 3=Stored, 7=Pending, 10=Permanent */
+    char    code[9];   /* "P0301" or "U0100-87" */
+    uint8_t kind;      /* 3=Stored, 7=Pending, 10=Perm, 19=UDS Confirmed, 20=UDS Pending */
+    uint8_t ecu_tag;   /* low byte of ECU ID (e.g. 0x10=PCM, 0x15=ABS, 0x30=SRS) */
 } dtc_entry_t;
 
 typedef struct {
@@ -20,9 +21,15 @@ typedef struct {
     uint8_t     stored_cnt;
     uint8_t     pending_cnt;
     uint8_t     perm_cnt;
+    uint8_t     uds_cnt;
+    uint8_t     modules_found;
     uint8_t     total_listed;
+    uint8_t     scroll_top;
     dtc_entry_t list[MAX_STORED_DTCS];
     int         scanning;
+    int         confirm_erase;     /* 1 = showing 2-step hardware ERASE confirmation */
+    uint32_t    confirm_start_ms;
+    int         erase_done_flag;   /* 1 = just cleared */
     uint32_t    last_scan_ms;
 } dtc_state_t;
 

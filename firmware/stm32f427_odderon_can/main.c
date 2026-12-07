@@ -86,7 +86,11 @@ typedef struct {
 
 static uint32_t g_ms = 0;
 static uint32_t g_can_bitrate = 500000;
+static int      g_can_mscan = 0;        /* 0=HS-CAN pins 6&14, 1=MS-CAN pins 3&11 */
 static int      g_can_open = 0;         /* 0=closed, 1=listen-only, 2=obd-ro */
+static uint32_t g_uds_found_ids[16];
+static uint8_t  g_uds_found_ext[16];
+static uint8_t  g_uds_found_cnt = 0;
 static uint32_t g_rx_frames = 0;
 static uint32_t g_tx_frames = 0;
 static uint32_t g_tx_blocked = 0;
@@ -196,7 +200,10 @@ static void u6_write_reg(uint8_t reg, uint8_t val) {
 }
 
 static void u6_init_hscan(void) {
-    /* Verified CARMD 52-1001-L HS-CAN (OBD-II pins 6 & 14) init sequence */
+    /* Verified CARMD 52-1001-L CAN mux init:
+     *   - HS-CAN (OBD-II pins 6 & 14): r00=0x93 (pin 6), r01=0x1B (pin 14)
+     *   - MS-CAN (OBD-II pins 3 & 11): r00=0x92 (pin 3), r01=0x18 (pin 11)
+     */
     g_u6_status = u6_read_reg(0x0B);
     u6_write_reg(0x07, 0x80);
     u6_write_reg(0x07, 0x00);
@@ -204,9 +211,9 @@ static void u6_init_hscan(void) {
     u6_write_reg(0x06, 0x02);
     u6_write_reg(0x00, 0x8F);
     u6_write_reg(0x00, 0x9F);
-    u6_write_reg(0x00, 0x93);
+    u6_write_reg(0x00, g_can_mscan ? 0x92 : 0x93);
     u6_write_reg(0x01, 0x1F);
-    u6_write_reg(0x01, 0x1B);
+    u6_write_reg(0x01, g_can_mscan ? 0x18 : 0x1B);
     g_u6_status = u6_read_reg(0x0B);
     for (uint8_t r = 0; r < 8; r++) g_u6_regs[r] = u6_read_reg(r);
 }
@@ -231,7 +238,8 @@ static int can1_open(int mode, uint32_t bitrate) {
     if (mode == 4) mcr |= (1UL << 4); /* NART=1 */
     CAN1_MCR = mcr;
 
-    uint32_t btr = (bitrate == 250000U) ? 0x0038000BUL : 0x00380005UL;
+    uint32_t btr = (bitrate == 125000U) ? 0x00380017UL
+                 : ((bitrate == 250000U) ? 0x0038000BUL : 0x00380005UL);
     if (mode == 1) btr |= (1UL << 31);
     else if (mode == 3) btr |= (1UL << 31) | (1UL << 30);
     CAN1_BTR = btr;
@@ -259,18 +267,23 @@ static int can1_open(int mode, uint32_t bitrate) {
 static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
     if (g_can_open != 2) return 0;
     if (dlc < 2 || dlc > 8) return 0;
-    if ((!ext && id == 0x7DFUL) || (ext && (id == 0x18DB33F1UL || id == 0x18DA10F1UL))) {
-        uint8_t pci_len = d[0], svc = d[1];
-        if (pci_len >= 1 && pci_len <= 7 &&
-            (svc == 0x01 || svc == 0x03 || svc == 0x07 || svc == 0x09 || svc == 0x0A)) {
+
+    /* Standard read-only OBD-II Modes 01/03/07/09/0A on functional or physical IDs */
+    uint8_t pci_len = d[0], svc = d[1];
+    int is_std_diag_id = (!ext && id >= 0x700UL && id <= 0x7FFUL) ||
+                         (ext && (id == 0x18DB33F1UL || (id & 0xFFFF00FFUL) == 0x18DA00F1UL));
+    if (is_std_diag_id && pci_len >= 1 && pci_len <= 7) {
+        if (svc == 0x01 || svc == 0x03 || svc == 0x07 || svc == 0x09 || svc == 0x0A) {
+            return 1;
+        }
+        /* Allow strictly read-only ISO 14229 UDS 0x19 (ReadDTCInformation: subfunc 0x01/0x02/0x0A) */
+        if (svc == 0x19 && dlc >= 3 && (d[2] == 0x01 || d[2] == 0x02 || d[2] == 0x0A)) {
             return 1;
         }
         return 0;
     }
-    if (d[0] == 0x30) {
-        if (!ext && id >= 0x7E0UL && id <= 0x7E7UL) return 1;
-        if (ext && (id & 0xFFFF00FFUL) == 0x18DA00F1UL) return 1;
-    }
+    /* ISO-TP Flow Control (0x30) to standard 11-bit or 29-bit physical diagnostic ECUs */
+    if (d[0] == 0x30 && is_std_diag_id) return 1;
     return 0;
 }
 
@@ -298,8 +311,8 @@ static int hex_nibble(char c) {
     return -1;
 }
 
-/* ---- SAE J2012 DTC Decoder (2 bytes -> "P0301", "C0035", "B1000", "U0100") ---- */
-static void format_dtc_code(uint8_t hi, uint8_t lo, char out[6]) {
+/* ---- SAE J2012 DTC Decoder (2-byte OBD-II "P0301" or 3-byte UDS "C0035-14") ---- */
+static void format_dtc_code(uint8_t hi, uint8_t lo, int has_ftb, uint8_t ftb, char out[9]) {
     static const char PFX[4] = { 'P', 'C', 'B', 'U' };
     static const char H[]    = "0123456789ABCDEF";
     out[0] = PFX[(hi >> 6) & 3U];
@@ -307,26 +320,50 @@ static void format_dtc_code(uint8_t hi, uint8_t lo, char out[6]) {
     out[2] = H[hi & 0xFU];
     out[3] = H[(lo >> 4) & 0xFU];
     out[4] = H[lo & 0xFU];
-    out[5] = '\0';
+    if (has_ftb && ftb != 0) {
+        out[5] = '-';
+        out[6] = H[(ftb >> 4) & 0xFU];
+        out[7] = H[ftb & 0xFU];
+        out[8] = '\0';
+    } else {
+        out[5] = '\0';
+    }
 }
 
-static void add_dtc_unique(uint8_t hi, uint8_t lo, uint8_t kind) {
+static void add_dtc_unique(uint8_t hi, uint8_t lo, int has_ftb, uint8_t ftb, uint8_t kind, uint8_t ecu_tag) {
     if (hi == 0 && lo == 0) return;
-    char code[6];
-    format_dtc_code(hi, lo, code);
+    char code[9];
+    format_dtc_code(hi, lo, has_ftb, ftb, code);
     for (uint8_t i = 0; i < g_dtcs.total_listed; i++) {
         int same = 1;
-        for (int k = 0; k < 5; k++) if (g_dtcs.list[i].code[k] != code[k]) same = 0;
-        if (same) return;
+        for (int k = 0; k < 8; k++) {
+            if (g_dtcs.list[i].code[k] != code[k]) { same = 0; break; }
+            if (code[k] == '\0') break;
+        }
+        if (same && g_dtcs.list[i].ecu_tag == ecu_tag) return;
     }
     if (kind == 3) g_dtcs.stored_cnt++;
     else if (kind == 7) g_dtcs.pending_cnt++;
     else if (kind == 10) g_dtcs.perm_cnt++;
+    else if (kind == 19 || kind == 20) g_dtcs.uds_cnt++;
     if (g_dtcs.total_listed < MAX_STORED_DTCS) {
-        for (int k = 0; k < 6; k++) g_dtcs.list[g_dtcs.total_listed].code[k] = code[k];
+        for (int k = 0; k < 9; k++) g_dtcs.list[g_dtcs.total_listed].code[k] = code[k];
         g_dtcs.list[g_dtcs.total_listed].kind = kind;
+        g_dtcs.list[g_dtcs.total_listed].ecu_tag = ecu_tag;
         g_dtcs.total_listed++;
     }
+}
+
+static void record_uds_module(uint32_t tx_id, int ext) {
+    for (uint8_t i = 0; i < g_uds_found_cnt; i++) {
+        if (g_uds_found_ids[i] == tx_id && g_uds_found_ext[i] == (uint8_t)ext) return;
+    }
+    if (g_uds_found_cnt < 16U) {
+        g_uds_found_ids[g_uds_found_cnt] = tx_id;
+        g_uds_found_ext[g_uds_found_cnt] = (uint8_t)ext;
+        g_uds_found_cnt++;
+    }
+    g_dtcs.modules_found = g_uds_found_cnt;
 }
 
 /* ---- Passive Mode 01 Snoop into Live Gauge Cache ---- */
@@ -366,7 +403,11 @@ static void snoop_obd_mode01(uint32_t id, int ext, uint8_t dlc, const uint8_t *d
 
 /* ---- Read-Only ISO-TP Single/Multi-Frame Query Helper (used by DTC scanner & ELM327) ---- */
 static uint32_t isotp_fc_id_for_reply(uint32_t rx_id, int ext) {
-    if (!ext) return (rx_id >= 0x7E8UL && rx_id <= 0x7EFUL) ? (rx_id - 8UL) : 0UL;
+    if (!ext) {
+        if (rx_id >= 0x7E8UL && rx_id <= 0x7EFUL) return rx_id - 8UL;
+        if (rx_id >= 0x708UL && rx_id <= 0x7FFUL) return rx_id - 8UL;
+        return 0UL;
+    }
     if ((rx_id & 0xFFFF0000UL) == 0x18DA0000UL) {
         uint32_t ecu = rx_id & 0xFFUL;
         return 0x18DA00F1UL | (ecu << 8);
@@ -378,20 +419,19 @@ typedef struct {
     uint32_t ecu_id;
     int      ext;
     uint8_t  len;
-    uint8_t  payload[48];
+    uint8_t  payload[64];
 } obd_resp_t;
 
-static int obd_query_sync(const uint8_t *req_bytes, uint8_t req_len, int ext29,
-                          obd_resp_t *out, int max_out, uint32_t wait_ms) {
+static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes, uint8_t req_len,
+                             obd_resp_t *out, int max_out, uint32_t wait_ms) {
     if (req_len < 1 || req_len > 7) return 0;
     uint8_t svc = req_bytes[0];
-    if (svc != 0x01 && svc != 0x03 && svc != 0x07 && svc != 0x09 && svc != 0x0A) return 0;
+    if (svc != 0x01 && svc != 0x03 && svc != 0x07 && svc != 0x09 && svc != 0x0A && svc != 0x19) return 0;
 
     uint8_t frame[8] = { req_len, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 };
     for (uint8_t i = 0; i < req_len; i++) frame[1 + i] = req_bytes[i];
 
     while (CAN1_RF0R & 3UL) CAN1_RF0R |= (1UL << 5);
-    uint32_t tx_id = ext29 ? 0x18DB33F1UL : 0x7DFUL;
     if (!can1_tx_raw(tx_id, ext29, 8, frame)) return 0;
     g_tx_frames++;
 
@@ -421,24 +461,18 @@ static int obd_query_sync(const uint8_t *req_bytes, uint8_t req_len, int ext29,
         uint8_t ptype = (uint8_t)(d[0] >> 4);
 
         if (ptype == 0 && d[1] == exp_pos) {
-            /* Single Frame */
             uint8_t flen = (uint8_t)(d[0] & 0x0FU);
             if (flen > 7) flen = 7;
             if (n_out < max_out) {
-                out[n_out].ecu_id = rid;
-                out[n_out].ext = rext;
-                out[n_out].len = flen;
+                out[n_out].ecu_id = rid; out[n_out].ext = rext; out[n_out].len = flen;
                 for (uint8_t i = 0; i < flen; i++) out[n_out].payload[i] = d[1 + i];
                 n_out++;
             }
         } else if (ptype == 1 && d[2] == exp_pos) {
-            /* ISO-TP First Frame -> send whitelisted Flow Control 0x30 00 00 */
             uint16_t total = (uint16_t)(((uint16_t)(d[0] & 0x0FU) << 8) | d[1]);
-            if (total > 48U) total = 48U;
+            if (total > 64U) total = 64U;
             if (n_out < max_out) {
-                out[n_out].ecu_id = rid;
-                out[n_out].ext = rext;
-                out[n_out].len = (uint8_t)total;
+                out[n_out].ecu_id = rid; out[n_out].ext = rext; out[n_out].len = (uint8_t)total;
                 uint8_t copied = (total < 6U) ? (uint8_t)total : 6U;
                 for (uint8_t i = 0; i < copied; i++) out[n_out].payload[i] = d[2 + i];
                 uint32_t fc_id = isotp_fc_id_for_reply(rid, rext);
@@ -447,7 +481,6 @@ static int obd_query_sync(const uint8_t *req_bytes, uint8_t req_len, int ext29,
                     can1_tx_raw(fc_id, rext, 8, fc);
                     g_tx_frames++;
                 }
-                /* Collect Consecutive Frames (0x2x) for this ECU */
                 uint32_t ct0 = g_ms;
                 while (copied < total && (g_ms - ct0) < 120U) {
                     if (SYST_CSR & (1UL << 16)) g_ms++;
@@ -477,10 +510,36 @@ static int obd_query_sync(const uint8_t *req_bytes, uint8_t req_len, int ext29,
     return n_out;
 }
 
+static int obd_query_sync(const uint8_t *req_bytes, uint8_t req_len, int ext29,
+                          obd_resp_t *out, int max_out, uint32_t wait_ms) {
+    return obd_query_id_sync(ext29 ? 0x18DB33F1UL : 0x7DFUL, ext29, req_bytes, req_len, out, max_out, wait_ms);
+}
+
+static void parse_uds19_replies(const obd_resp_t *resps, int cnt) {
+    for (int r = 0; r < cnt; r++) {
+        uint32_t fc_tx = isotp_fc_id_for_reply(resps[r].ecu_id, resps[r].ext);
+        if (fc_tx) record_uds_module(fc_tx, resps[r].ext);
+        uint8_t tag = (uint8_t)(resps[r].ecu_id & 0xFFU);
+        /* UDS 0x59 0x02 <availMask> followed by 4-byte records: [hi, lo, ftb, status] */
+        if (resps[r].len >= 7 && resps[r].payload[0] == 0x59 && resps[r].payload[1] == 0x02) {
+            for (uint8_t p = 3; (uint8_t)(p + 3) < resps[r].len; p += 4) {
+                uint8_t st = resps[r].payload[p + 3];
+                uint8_t kind = (st & 0x08U) ? 19 : 20; /* bit 3 = confirmedDTC */
+                add_dtc_unique(resps[r].payload[p], resps[r].payload[p + 1], 1,
+                               resps[r].payload[p + 2], kind, tag);
+            }
+        }
+    }
+}
+
 static void run_readonly_dtc_scan(void) {
     g_dtcs.scanning = 1;
-    g_dtcs.stored_cnt = 0; g_dtcs.pending_cnt = 0; g_dtcs.perm_cnt = 0;
-    g_dtcs.total_listed = 0;
+    g_dtcs.confirm_erase = 0;
+    g_dtcs.erase_done_flag = 0;
+    g_dtcs.stored_cnt = 0; g_dtcs.pending_cnt = 0; g_dtcs.perm_cnt = 0; g_dtcs.uds_cnt = 0;
+    g_dtcs.total_listed = 0; g_dtcs.scroll_top = 0; g_dtcs.modules_found = 0;
+    g_uds_found_cnt = 0;
+
     lcd_update_live(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
                     g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
                     usb_cdc_is_configured(), g_muted,
@@ -488,6 +547,7 @@ static void run_readonly_dtc_scan(void) {
                     &g_obd, &g_dtcs, esp32_get_status(), g_ms);
 
     int prev_open = g_can_open;
+    g_can_mscan = 0; /* HS-CAN pins 6 & 14 */
     if (!g_can_open && ((GPIOA->IDR >> 11) & 1U)) {
         uint32_t br = (g_proto_idx >= 2) ? 250000U : 500000U;
         can1_open(4, br);
@@ -497,26 +557,57 @@ static void run_readonly_dtc_scan(void) {
         int ext29 = ((g_proto_idx & 1U) == 0U);
         obd_resp_t resps[6];
 
-        /* 1. Mode 01 PID 01 (MIL & DTC count) */
+        /* 1. Mode 01 PID 01 (MIL & DTC count) with 29b/11b auto-detect */
         uint8_t r01[2] = { 0x01, 0x01 };
-        int n = obd_query_sync(r01, 2, ext29, resps, 6, 150);
+        int n = obd_query_sync(r01, 2, ext29, resps, 6, 130);
         if (n == 0) {
-            /* Try alternate addressing (11b <-> 29b) */
             ext29 ^= 1;
-            n = obd_query_sync(r01, 2, ext29, resps, 6, 150);
+            n = obd_query_sync(r01, 2, ext29, resps, 6, 130);
             if (n > 0) g_proto_idx = (uint8_t)((g_proto_idx & 2U) | (ext29 ? 0U : 1U));
         }
+        for (int r = 0; r < n; r++) {
+            uint32_t tx_id = isotp_fc_id_for_reply(resps[r].ecu_id, resps[r].ext);
+            if (tx_id) record_uds_module(tx_id, resps[r].ext);
+        }
 
-        /* 2. Mode 03 (Stored), Mode 07 (Pending), Mode 0A (Permanent) */
+        /* 2. Standard OBD-II Modes 03 (Stored), 07 (Pending), 0A (Permanent) */
         static const uint8_t MODES[3] = { 0x03, 0x07, 0x0A };
         for (int mi = 0; mi < 3; mi++) {
             uint8_t m = MODES[mi];
-            int cnt = obd_query_sync(&m, 1, ext29, resps, 6, 180);
+            int cnt = obd_query_sync(&m, 1, ext29, resps, 6, 140);
             for (int r = 0; r < cnt; r++) {
-                /* Byte 0 = 0x43/0x47/0x4A, Byte 1 = DTC count (CAN ISO-15765), Bytes 2.. = pairs */
+                uint8_t tag = (uint8_t)(resps[r].ecu_id & 0xFFU);
                 for (uint8_t p = 2; (uint8_t)(p + 1) < resps[r].len; p += 2) {
-                    add_dtc_unique(resps[r].payload[p], resps[r].payload[p + 1], m);
+                    add_dtc_unique(resps[r].payload[p], resps[r].payload[p + 1], 0, 0, m, tag);
                 }
+            }
+        }
+
+        /* 3. All-System Read-Only UDS 0x19 0x02 0x8F (Confirmed + Pending + TestFailed) */
+        uint8_t uds19[3] = { 0x19, 0x02, 0x8F };
+        int un = obd_query_sync(uds19, 3, ext29, resps, 6, 120);
+        parse_uds19_replies(resps, un);
+
+        if (ext29) {
+            /* 29-bit physical OEM modules (Honda/Acura/J1979-29b: PCM, TCM, VSA/ABS, EPS, SRS, Gauge, ADAS, HV, BCM) */
+            static const uint8_t MODS29[] = {
+                0x10, 0x11, 0x15, 0x18, 0x28, 0x30, 0x40, 0x50,
+                0x60, 0x62, 0x70, 0x80, 0xB0, 0xC0, 0xE0, 0xF0
+            };
+            for (uint8_t i = 0; i < (uint8_t)(sizeof(MODS29)); i++) {
+                uint32_t tx_id = 0x18DA00F1UL | ((uint32_t)MODS29[i] << 8);
+                int c = obd_query_id_sync(tx_id, 1, uds19, 3, resps, 2, 22);
+                parse_uds19_replies(resps, c);
+            }
+        } else {
+            /* 11-bit physical OEM modules (Powertrain 7E0..7E7 + ABS/SRS/BCM/EPS/IPC/ADAS) */
+            static const uint16_t MODS11[] = {
+                0x7E0, 0x7E1, 0x7E2, 0x7E3, 0x7E4, 0x7E5, 0x7E6, 0x7E7,
+                0x720, 0x726, 0x730, 0x737, 0x760, 0x7B0, 0x7C0, 0x7D0
+            };
+            for (uint8_t i = 0; i < (uint8_t)(sizeof(MODS11) / sizeof(MODS11[0])); i++) {
+                int c = obd_query_id_sync(MODS11[i], 0, uds19, 3, resps, 2, 22);
+                parse_uds19_replies(resps, c);
             }
         }
     }
@@ -524,7 +615,38 @@ static void run_readonly_dtc_scan(void) {
     if (!prev_open && !g_auto_obd) can1_close();
     g_dtcs.scanning = 0;
     g_dtcs.last_scan_ms = g_ms;
-    if (g_dtcs.stored_cnt > 0 || g_dtcs.mil_on) buzzer_alert();
+    if (g_dtcs.stored_cnt > 0 || g_dtcs.uds_cnt > 0 || g_dtcs.mil_on) buzzer_alert();
+}
+
+/* ---- Two-Step Hardware-Confirmed Safe DTC Clear (ONLY callable via physical ERASE + ENTER) ---- */
+static void execute_confirmed_dtc_clear(void) {
+    g_dtcs.confirm_erase = 0;
+    int prev_open = g_can_open;
+    g_can_mscan = 0;
+    if (!g_can_open && ((GPIOA->IDR >> 11) & 1U)) {
+        uint32_t br = (g_proto_idx >= 2) ? 250000U : 500000U;
+        can1_open(4, br);
+    }
+    if (g_can_open == 2) {
+        int ext29 = ((g_proto_idx & 1U) == 0U);
+        /* 1. Standard SAE J1979 Mode 04 (Clear Emission-Related DTCs) */
+        uint8_t clr04[8] = { 0x01, 0x04, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 };
+        if (can1_tx_raw(ext29 ? 0x18DB33F1UL : 0x7DFUL, ext29, 8, clr04)) g_tx_frames++;
+        delay_us(60000);
+
+        /* 2. Standard ISO 14229 UDS 0x14 FF FF FF (ClearDiagnosticInformation) to discovered ECUs */
+        uint8_t clr14[8] = { 0x04, 0x14, 0xFF, 0xFF, 0xFF, 0x55, 0x55, 0x55 };
+        for (uint8_t i = 0; i < g_uds_found_cnt; i++) {
+            if (can1_tx_raw(g_uds_found_ids[i], g_uds_found_ext[i], 8, clr14)) g_tx_frames++;
+            delay_us(25000);
+        }
+    }
+    if (!prev_open && !g_auto_obd) can1_close();
+
+    g_dtcs.stored_cnt = 0; g_dtcs.pending_cnt = 0; g_dtcs.uds_cnt = 0;
+    g_dtcs.total_listed = 0; g_dtcs.scroll_top = 0; g_dtcs.mil_on = 0;
+    g_dtcs.erase_done_flag = 1;
+    buzzer_chime();
 }
 
 /* ---- Read-Only Wireless ELM327 v1.5 + SLCAN Command Engine (Wi-Fi TCP:35000 & BLE 0xFFE9) ---- */
@@ -673,13 +795,15 @@ static void emit_status_json(void) {
     for (uint8_t r = 0; r < 8; r++) g_u6_regs[r] = u6_read_reg(r);
     const esp32_status_t *esp = esp32_get_status();
     static const char *VNAMES[4] = { "cluster", "monitor", "dtcs", "wireless" };
-    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.6\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
+    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.7\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
     usb_cdc_puts(g_auto_obd ? "auto_obd" : (g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly")));
     usb_cdc_puts("\",\"view\":\""); usb_cdc_puts(VNAMES[g_ui_view & 3]);
+    usb_cdc_puts("\",\"bus\":\""); usb_cdc_puts(g_can_mscan ? "mscan_p3_11" : "hscan_p6_14");
     usb_cdc_puts("\",\"wireless\":\"");
     usb_cdc_puts(esp->state == ESP_READY ? "ready" : (esp->state == ESP_OFF ? "off" : "starting"));
     usb_cdc_puts("\",\"muted\":"); usb_cdc_puts(g_muted ? "true" : "false");
-    usb_cdc_puts(",\"bitrate\":"); usb_cdc_puts(g_can_bitrate == 250000U ? "250000" : "500000");
+    usb_cdc_puts(",\"bitrate\":");
+    usb_cdc_puts(g_can_bitrate == 125000U ? "125000" : (g_can_bitrate == 250000U ? "250000" : "500000"));
     usb_cdc_puts(",\"can1_btr\":\"0x"); put_hex(CAN1_BTR, 8);
     usb_cdc_puts("\",\"can1_esr\":\"0x"); put_hex(CAN1_ESR, 8);
     usb_cdc_puts("\",\"rx_hex\":\"0x"); put_hex(g_rx_frames, 8);
@@ -754,8 +878,15 @@ static void handle_slcan_line(const char *s, int len) {
     else if (c == 'F') { usb_cdc_puts("F00\r"); }
     else if (c == 'S' && len >= 2) {
         stop_auto_obd_for_host();
-        if (s[1] == '5') { g_can_bitrate = 250000U; usb_cdc_puts("\r"); }
+        if (s[1] == '4') { g_can_bitrate = 125000U; usb_cdc_puts("\r"); }
+        else if (s[1] == '5') { g_can_bitrate = 250000U; usb_cdc_puts("\r"); }
         else if (s[1] == '6') { g_can_bitrate = 500000U; usb_cdc_puts("\r"); }
+        else usb_cdc_puts("\x07");
+    } else if (c == 'U' && len >= 2) {
+        /* Switch U6 OBD-II CAN mux: U0 = HS-CAN (pins 6&14), U1 = MS-CAN (pins 3&11) */
+        stop_auto_obd_for_host();
+        if (s[1] == '0') { g_can_mscan = 0; u6_init_hscan(); usb_cdc_puts("BUS_HSCAN_P6_14\r\n"); }
+        else if (s[1] == '1') { g_can_mscan = 1; u6_init_hscan(); usb_cdc_puts("BUS_MSCAN_P3_11\r\n"); }
         else usb_cdc_puts("\x07");
     } else if (c == 'L') {
         stop_auto_obd_for_host();
@@ -995,29 +1126,52 @@ int main(void) {
             handle_wireless_cmd(wchan, wlink, wbuf);
         }
 
+        /* Auto-cancel 2-step ERASE confirmation after 6 seconds */
+        if (g_dtcs.confirm_erase && (g_ms - g_dtcs.confirm_start_ms) >= 6000U) {
+            g_dtcs.confirm_erase = 0;
+        }
+
         /* Handle all 9 front-panel buttons */
         uint16_t btn = read_buttons_mask();
         uint16_t pressed = (uint16_t)(btn & (uint16_t)(~prev_btn));
         if (pressed && (g_ms - btn_lockout_ms) >= 220U) {
             btn_lockout_ms = g_ms;
-            if (pressed & (1U << 0)) {
-                /* #1 Red ERASE (safety-locked) -> Toggle buzzer mute */
-                g_muted ^= 1;
-                if (!g_muted) buzzer_click();
+            if (g_dtcs.confirm_erase) {
+                /* 2-Step Hardware Confirmation Active: ONLY ENTER confirms, ANY other key cancels! */
+                if (pressed & (1U << 4)) {
+                    execute_confirmed_dtc_clear();
+                } else {
+                    g_dtcs.confirm_erase = 0;
+                    buzzer_click();
+                }
+            } else if (pressed & (1U << 0)) {
+                /* #1 Red ERASE: on DTC screen -> open 2-step confirmation; elsewhere -> Mute toggle */
+                if (g_ui_view == 2) {
+                    g_dtcs.confirm_erase = 1;
+                    g_dtcs.confirm_start_ms = g_ms;
+                    buzzer_alert();
+                } else {
+                    g_muted ^= 1;
+                    if (!g_muted) buzzer_click();
+                }
             } else {
                 buzzer_click();
                 if (pressed & (1U << 8))      switch_view(0); /* #9 LD -> Cluster */
                 else if (pressed & (1U << 7)) switch_view(1); /* #8 M  -> Monitor */
-                else if (pressed & (1U << 2)) {               /* #3 FF/DTC -> DTCs + scan */
+                else if (pressed & (1U << 2)) {               /* #3 FF/DTC -> All-System DTC scan */
                     switch_view(2);
                     run_readonly_dtc_scan();
                 } else if (pressed & (1U << 1)) switch_view(3); /* #2 S -> Wireless */
-                else if (pressed & (1U << 3)) switch_view((g_ui_view + 3) & 3); /* #4 UP */
-                else if (pressed & (1U << 5)) switch_view((g_ui_view + 1) & 3); /* #6 DOWN */
-                else if (pressed & (1U << 4)) {               /* #5 ENTER -> Rescan DTCs or refresh */
+                else if (pressed & (1U << 3)) {                 /* #4 UP -> Scroll DTCs or prev view */
+                    if (g_ui_view == 2 && g_dtcs.scroll_top > 0) g_dtcs.scroll_top--;
+                    else switch_view((g_ui_view + 3) & 3);
+                } else if (pressed & (1U << 5)) {               /* #6 DOWN -> Scroll DTCs or next view */
+                    if (g_ui_view == 2 && (uint8_t)(g_dtcs.scroll_top + 4) < g_dtcs.total_listed) g_dtcs.scroll_top++;
+                    else switch_view((g_ui_view + 1) & 3);
+                } else if (pressed & (1U << 4)) {               /* #5 ENTER -> All-System rescan */
                     if (g_ui_view == 2) run_readonly_dtc_scan();
                     else switch_view(g_ui_view);
-                } else if (pressed & (1U << 6)) {             /* #7 LINK -> Toggle Wi-Fi + BLE */
+                } else if (pressed & (1U << 6)) {               /* #7 LINK -> Toggle Wi-Fi + BLE */
                     int was_on = (esp32_get_status()->state != ESP_OFF);
                     esp32_set_enabled(!was_on, g_ms);
                     switch_view(3);

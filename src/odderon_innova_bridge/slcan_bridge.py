@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .dtc_lookup import describe_dtc
 from .mqtt_pub import publish_json
 from .vci_protocol import decode_mode01_value
 
@@ -547,6 +548,148 @@ def read_obd_vin(
             "extended_29bit": extended_29bit,
             "vin": primary_vin,
             "by_ecu": vins,
+        }
+
+
+def decode_uds19_dtc_payload(payload: bytes) -> list[dict[str, Any]]:
+    """Decode ISO 14229 UDS 0x59 0x02 <availMask> [hi, lo, ftb, status]... into structured DTCs."""
+    if len(payload) < 7 or payload[0] != 0x59 or payload[1] != 0x02:
+        return []
+    out: list[dict[str, Any]] = []
+    for i in range(3, len(payload) - 3, 4):
+        hi, lo, ftb, status = payload[i], payload[i + 1], payload[i + 2], payload[i + 3]
+        base = decode_sae_j2012_dtc(hi, lo)
+        if not base:
+            continue
+        code = f"{base}-{ftb:02X}" if ftb else base
+        out.append(
+            {
+                "code": code,
+                "description": describe_dtc(code),
+                "status_hex": f"0x{status:02x}",
+                "confirmed": bool(status & 0x08),
+                "pending": bool(status & 0x04),
+                "test_failed": bool(status & 0x01),
+                "mil_requested": bool(status & 0x80),
+            }
+        )
+    return out
+
+
+def _isotp_query_id(
+    client: OdderonSlcanClient,
+    tx_id: int,
+    extended_29bit: bool,
+    req_bytes: bytes,
+    wait_s: float = 0.25,
+) -> dict[str, bytes]:
+    """Send a strictly read-only OBD-II / UDS 0x19 query to a specific CAN ID with ISO-TP FC."""
+    if not req_bytes or req_bytes[0] not in (0x01, 0x03, 0x07, 0x09, 0x0A, 0x19):
+        raise ValueError("Refusing non-read-only OBD-II/UDS service")
+    if req_bytes[0] == 0x19 and (len(req_bytes) < 2 or req_bytes[1] not in (0x01, 0x02, 0x0A)):
+        raise ValueError("Refusing non-read-only UDS 0x19 subfunction")
+    pad = bytes([len(req_bytes)]) + req_bytes + bytes([0x55] * (7 - len(req_bytes)))
+    req_slcan = f"T{tx_id:08X}8{pad.hex().upper()}" if extended_29bit else f"t{tx_id:03X}8{pad.hex().upper()}"
+    exp_pos = req_bytes[0] + 0x40
+
+    client._drain()
+    os.write(client.fd, (req_slcan + "\r").encode("ascii"))
+
+    reassembled: dict[str, bytes] = {}
+    pending: dict[int, tuple[int, bytearray, bool]] = {}
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < wait_s:
+        lines = client.read_lines(0.03)
+        for line in lines:
+            fr = parse_slcan_frame(line)
+            if fr is None or len(fr.data) < 2:
+                continue
+            ptype = fr.data[0] >> 4
+            ecu_key = f"0x{fr.can_id:08x}" if fr.extended else f"0x{fr.can_id:03x}"
+            if ptype == 0 and fr.data[1] == exp_pos:
+                flen = fr.data[0] & 0x0F
+                reassembled[ecu_key] = bytes(fr.data[1 : 1 + flen])
+            elif ptype == 1 and len(fr.data) >= 3 and fr.data[2] == exp_pos:
+                total = ((fr.data[0] & 0x0F) << 8) | fr.data[1]
+                buf = bytearray(fr.data[2:8])
+                pending[fr.can_id] = (total, buf, fr.extended)
+                fc = _isotp_fc_slcan(fr.can_id, fr.extended)
+                if fc:
+                    os.write(client.fd, (fc + "\r").encode("ascii"))
+            elif ptype == 2 and fr.can_id in pending:
+                total, buf, _ext = pending[fr.can_id]
+                buf.extend(fr.data[1:8])
+                if len(buf) >= total:
+                    reassembled[ecu_key] = bytes(buf[:total])
+                    del pending[fr.can_id]
+    for cid, (total, buf, ext) in pending.items():
+        ecu_key = f"0x{cid:08x}" if ext else f"0x{cid:03x}"
+        reassembled[ecu_key] = bytes(buf[:total])
+    return reassembled
+
+
+def scan_all_systems_readonly(
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    mscan: bool = False,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Full strictly read-only All-System scan: OBD-II (01/03/07/0A/09) + UDS 0x19 02 8F across ECUs."""
+    with OdderonSlcanClient(port) as c:
+        c.send_cmd("C")
+        c.send_cmd("U1" if mscan else "U0")
+        br_cmd = "S4" if bitrate == 125000 else ("S5" if bitrate == 250000 else "S6")
+        c.send_cmd(br_cmd)
+        if "\x07" in c.send_cmd("O"):
+            raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+
+        func_id = 0x18DB33F1 if extended_29bit else 0x7DF
+        mil_resps = _isotp_query_id(c, func_id, extended_29bit, bytes([0x01, 0x01]), wait_s=0.25)
+        mil_on = any(len(p) >= 3 and bool(p[2] & 0x80) for p in mil_resps.values())
+
+        obd_dtcs: dict[str, list[dict[str, Any]]] = {}
+        for name, svc in (("stored", 0x03), ("pending", 0x07), ("permanent", 0x0A)):
+            resps = _isotp_query_id(c, func_id, extended_29bit, bytes([svc]), wait_s=0.25)
+            codes = sorted({d for p in resps.values() for d in decode_obd_dtc_payload(p)})
+            obd_dtcs[name] = [{"code": code, "description": describe_dtc(code)} for code in codes]
+
+        vin_resps = _isotp_query_id(c, func_id, extended_29bit, bytes([0x09, 0x02]), wait_s=0.35)
+        vin = next(
+            (p[3:20].decode("ascii", errors="replace").strip("\x00 ") for p in vin_resps.values() if len(p) >= 20),
+            None,
+        )
+
+        # UDS 0x19 0x02 0x8F sweep across functional + OEM physical module addresses
+        uds_req = bytes([0x19, 0x02, 0x8F])
+        uds_modules: dict[str, list[dict[str, Any]]] = {}
+        for ecu, payload in _isotp_query_id(c, func_id, extended_29bit, uds_req, wait_s=0.20).items():
+            uds_modules[ecu] = decode_uds19_dtc_payload(payload)
+
+        phys_ids = (
+            [0x18DA00F1 | (m << 8) for m in (0x10, 0x11, 0x15, 0x18, 0x28, 0x30, 0x40, 0x50, 0x60, 0x62, 0x70, 0x80, 0xB0, 0xC0, 0xE0, 0xF0)]
+            if extended_29bit
+            else [0x7E0, 0x7E1, 0x7E2, 0x7E3, 0x7E4, 0x7E5, 0x7E6, 0x7E7, 0x720, 0x726, 0x730, 0x737, 0x760, 0x7B0, 0x7C0, 0x7D0]
+        )
+        for tx_id in phys_ids:
+            for ecu, payload in _isotp_query_id(c, tx_id, extended_29bit, uds_req, wait_s=0.06).items():
+                uds_modules[ecu] = decode_uds19_dtc_payload(payload)
+
+        # Restore HS-CAN default cleanly before exit
+        if mscan:
+            c.send_cmd("C")
+            c.send_cmd("U0")
+
+        return {
+            "port": c.port,
+            "mode": "all_system_readonly",
+            "bus": "mscan_p3_11" if mscan else "hscan_p6_14",
+            "bitrate": bitrate,
+            "extended_29bit": extended_29bit,
+            "vin": vin,
+            "mil_on": mil_on,
+            "obd_dtcs": obd_dtcs,
+            "uds_module_count": len(uds_modules),
+            "uds_modules": uds_modules,
         }
 
 

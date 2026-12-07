@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from odderon_innova_bridge.dtc_lookup import describe_dtc
 from odderon_innova_bridge.slcan_bridge import (
     decode_obd_dtc_payload,
     decode_sae_j2012_dtc,
+    decode_uds19_dtc_payload,
     encode_mode01_slcan_request,
     parse_mode01_can_reply,
     parse_slcan_frame,
@@ -79,3 +81,17 @@ def test_decode_sae_j2012_dtcs_and_payload() -> None:
     # Mode 03 positive response (0x43), 3 DTCs: P0301, P0420, U0100 + 0x0000 padding
     payload = bytes.fromhex("430303010420C1000000")
     assert decode_obd_dtc_payload(payload) == ["P0301", "P0420", "U0100"]
+
+
+def test_decode_uds19_3byte_dtcs_and_descriptions() -> None:
+    # UDS 0x59 0x02 availMask=0xFF + C0035-14 (confirmed+MIL 0x89) + U0121-87 (pending 0x04)
+    payload = bytes.fromhex("5902FF40351489C1218704")
+    dtcs = decode_uds19_dtc_payload(payload)
+    assert len(dtcs) == 2
+    assert dtcs[0]["code"] == "C0035-14"
+    assert dtcs[0]["confirmed"] is True and dtcs[0]["mil_requested"] is True
+    assert "Wheel Speed" in dtcs[0]["description"]
+    assert dtcs[1]["code"] == "U0121-87"
+    assert dtcs[1]["pending"] is True and dtcs[1]["confirmed"] is False
+    assert "ABS" in dtcs[1]["description"]
+    assert "Manufacturer-Specific" in describe_dtc("P1456")
