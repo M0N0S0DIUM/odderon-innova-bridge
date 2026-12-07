@@ -319,8 +319,16 @@ def decode_mode01_value(pid: int, data: bytes) -> dict[str, Any]:
         out.update({"signal": "engine_load", "value": round(a * 100.0 / 255.0, 2), "unit": "%"})
     elif pid == 0x05:
         out.update({"signal": "coolant_temp", "value": float(a - 40), "unit": "C"})
+    elif pid == 0x06:
+        out.update({"signal": "stft_bank1", "value": round((a - 128) * 100.0 / 128.0, 2), "unit": "%"})
+    elif pid == 0x07:
+        out.update({"signal": "ltft_bank1", "value": round((a - 128) * 100.0 / 128.0, 2), "unit": "%"})
+    elif pid == 0x0E:
+        out.update({"signal": "timing_advance", "value": round(a / 2.0 - 64.0, 1), "unit": "deg"})
     elif pid == 0x0F:
         out.update({"signal": "intake_temp", "value": float(a - 40), "unit": "C"})
+    elif pid == 0x10 and b is not None:
+        out.update({"signal": "maf", "value": round((a * 256 + b) / 100.0, 2), "unit": "g/s"})
     elif pid == 0x11:
         out.update({"signal": "throttle", "value": round(a * 100.0 / 255.0, 2), "unit": "%"})
     elif pid == 0x2F:
@@ -333,6 +341,8 @@ def decode_mode01_value(pid: int, data: bytes) -> dict[str, Any]:
         out.update({"signal": "ambient_temp", "value": float(a - 40), "unit": "C"})
     elif pid == 0x5B:
         out.update({"signal": "hv_battery_soc", "value": round(a * 100.0 / 255.0, 2), "unit": "%"})
+    elif pid == 0x5C:
+        out.update({"signal": "oil_temp", "value": float(a - 40), "unit": "C"})
     elif pid == 0x5E and b is not None:
         out.update({"signal": "fuel_rate", "value": round((a * 256 + b) / 20.0, 3), "unit": "L/h"})
     elif pid == 0xA6 and len(data) >= 4:

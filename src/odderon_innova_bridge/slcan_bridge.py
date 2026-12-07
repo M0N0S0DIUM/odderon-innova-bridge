@@ -608,7 +608,7 @@ UDS_NRC_DESCRIPTIONS: dict[int, str] = {
     0x7F: "serviceNotSupportedInActiveSession",
 }
 
-READONLY_UDS_SERVICES = frozenset({0x01, 0x03, 0x07, 0x09, 0x0A, 0x19, 0x22, 0x3E})
+READONLY_UDS_SERVICES = frozenset({0x01, 0x02, 0x03, 0x07, 0x09, 0x0A, 0x19, 0x22, 0x3E})
 ALLOWED_PRO_UDS_SERVICES = frozenset({0x04, 0x10, 0x11, 0x14, 0x2E, 0x2F, 0x31})
 
 
@@ -662,6 +662,32 @@ def decode_uds22_did_payload(payload: bytes) -> dict[str, Any] | None:
     }
 
 
+def _encode_isotp_tx_frames(tx_id: int, extended_29bit: bool, payload: bytes) -> list[str]:
+    """Encode 1..64-byte payload into ISO 15765-2 Single Frame or First+Consecutive SLCAN frames."""
+    if not payload or len(payload) > 64:
+        raise ValueError("ISO-TP payload must be 1..64 bytes")
+
+    def fmt(data: bytes) -> str:
+        padded = (data + bytes([0x55] * (8 - len(data))))[:8]
+        if extended_29bit:
+            return f"T{tx_id:08X}8{padded.hex().upper()}"
+        return f"t{tx_id:03X}8{padded.hex().upper()}"
+
+    if len(payload) <= 7:
+        return [fmt(bytes([len(payload)]) + payload)]
+
+    # Multi-frame ISO-TP: First Frame (0x10..0x1F) + Consecutive Frames (0x21..0x2F, 0x20..)
+    n = len(payload)
+    frames = [fmt(bytes([0x10 | ((n >> 8) & 0x0F), n & 0xFF]) + payload[:6])]
+    pos = 6
+    seq = 1
+    while pos < n:
+        frames.append(fmt(bytes([0x20 | (seq & 0x0F)]) + payload[pos : pos + 7]))
+        pos += 7
+        seq = (seq + 1) & 0x0F
+    return frames
+
+
 def _isotp_query_id(
     client: OdderonSlcanClient,
     tx_id: int,
@@ -670,21 +696,36 @@ def _isotp_query_id(
     wait_s: float = 0.25,
     allow_write: bool = False,
 ) -> dict[str, bytes]:
-    """Send an OBD-II / UDS query to a specific CAN ID with ISO-TP FC reassembly."""
-    if not req_bytes or len(req_bytes) > 7:
-        raise ValueError("UDS single-frame request must be 1..7 bytes")
+    """Send an OBD-II / UDS query (single or multi-frame ISO-TP TX/RX) to a specific CAN ID."""
+    if not req_bytes or len(req_bytes) > 64:
+        raise ValueError("UDS request must be 1..64 bytes")
     svc = req_bytes[0]
     if not is_readonly_uds_request(req_bytes):
         if not allow_write or svc not in ALLOWED_PRO_UDS_SERVICES:
             raise PermissionError(
                 f"Refusing non-read-only UDS service 0x{svc:02x} without explicit allow_write=True"
             )
-    pad = bytes([len(req_bytes)]) + req_bytes + bytes([0x55] * (7 - len(req_bytes)))
-    req_slcan = f"T{tx_id:08X}8{pad.hex().upper()}" if extended_29bit else f"t{tx_id:03X}8{pad.hex().upper()}"
+    tx_frames = _encode_isotp_tx_frames(tx_id, extended_29bit, req_bytes)
     exp_pos = (svc + 0x40) & 0xFF
 
     client._drain()
-    os.write(client.fd, (req_slcan + "\r").encode("ascii"))
+    os.write(client.fd, (tx_frames[0] + "\r").encode("ascii"))
+
+    # If multi-frame TX, wait briefly for ECU ISO-TP Flow Control (0x30) then stream CFs
+    if len(tx_frames) > 1:
+        fc_t0 = time.monotonic()
+        got_fc = False
+        st_min_s = 0.005
+        while time.monotonic() - fc_t0 < 0.25 and not got_fc:
+            for line in client.read_lines(0.03):
+                fr = parse_slcan_frame(line)
+                if fr is not None and len(fr.data) >= 3 and (fr.data[0] >> 4) == 0x3:
+                    got_fc = True
+                    st_min_s = min(0.05, max(0.002, fr.data[2] / 1000.0)) if fr.data[2] <= 0x7F else 0.005
+                    break
+        for cf in tx_frames[1:]:
+            os.write(client.fd, (cf + "\r").encode("ascii"))
+            time.sleep(st_min_s)
 
     reassembled: dict[str, bytes] = {}
     pending: dict[int, tuple[int, bytearray, bool]] = {}
@@ -844,8 +885,8 @@ def send_uds_command(
       1. allow_write=True (--i-understand-risks) on the host CLI, AND
       2. Physical Pro Write unlock on the 5310's own buttons (View 4 SERVICE -> 5. PRO WRITE MODE).
     """
-    if not payload or len(payload) > 7:
-        raise ValueError("UDS payload must be 1..7 bytes")
+    if not payload or len(payload) > 64:
+        raise ValueError("UDS payload must be 1..64 bytes")
     readonly = is_readonly_uds_request(payload)
     if not readonly:
         if not allow_write:
@@ -895,14 +936,260 @@ def send_uds_command(
         }
 
 
+def decode_im_readiness(raw_abcd: bytes) -> dict[str, Any]:
+    """Decode SAE J1979 Mode 01 PID 0x01 (4 bytes A, B, C, D) into I/M emissions readiness."""
+    if len(raw_abcd) < 4:
+        raise ValueError("Mode 01 PID 01 requires 4 bytes (A, B, C, D)")
+    a, b, c, d = raw_abcd[0], raw_abcd[1], raw_abcd[2], raw_abcd[3]
+    mil_on = bool(a & 0x80)
+    dtc_count = a & 0x7F
+    compression = bool(b & 0x08)
+
+    def _state(avail: bool, inc: bool) -> str:
+        if not avail:
+            return "N/A"
+        return "INCOMPLETE" if inc else "READY"
+
+    monitors: dict[str, str] = {
+        "misfire": _state(bool(b & 0x01), bool(b & 0x10)),
+        "fuel_system": _state(bool(b & 0x02), bool(b & 0x20)),
+        "components": _state(bool(b & 0x04), bool(b & 0x40)),
+    }
+    non_cont_names = (
+        ("nmhc_catalyst", "nox_scr", "boost_pressure", "exhaust_gas_sensor", "pm_filter", "egr_vvt")
+        if compression
+        else (
+            "catalyst",
+            "heated_catalyst",
+            "evap_system",
+            "secondary_air",
+            "ac_refrigerant",
+            "oxygen_sensor",
+            "oxygen_sensor_heater",
+            "egr_vvt",
+        )
+    )
+    bit_positions = (0, 1, 3, 5, 6, 7) if compression else (0, 1, 2, 3, 4, 5, 6, 7)
+    for name, bit in zip(non_cont_names, bit_positions):
+        monitors[name] = _state(bool(c & (1 << bit)), bool(d & (1 << bit)))
+
+    incomplete = [k for k, v in monitors.items() if v == "INCOMPLETE"]
+    return {
+        "mil_on": mil_on,
+        "dtc_count": dtc_count,
+        "ignition_type": "compression_diesel" if compression else "spark_gas_hybrid",
+        "smog_ready": (not mil_on) and (len(incomplete) == 0),
+        "incomplete_count": len(incomplete),
+        "incomplete_monitors": incomplete,
+        "monitors": monitors,
+    }
+
+
+def read_im_readiness(
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Read full SAE J1979 I/M Emissions Readiness (PID 01) + distance with MIL / since clear."""
+    with OdderonSlcanClient(port) as c:
+        c.send_cmd("C")
+        c.send_cmd("S5" if bitrate == 250000 else "S6")
+        if "\x07" in c.send_cmd("O"):
+            raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+        func_id = 0x18DB33F1 if extended_29bit else 0x7DF
+        r01 = _isotp_query_id(c, func_id, extended_29bit, bytes([0x01, 0x01]), wait_s=0.25)
+        by_ecu: dict[str, dict[str, Any]] = {}
+        for ecu, payload in sorted(r01.items()):
+            if len(payload) >= 6 and payload[0] == 0x41 and payload[1] == 0x01:
+                by_ecu[ecu] = decode_im_readiness(payload[2:6])
+
+        dist_mil_km = None
+        for payload in _isotp_query_id(c, func_id, extended_29bit, bytes([0x01, 0x21]), wait_s=0.20).values():
+            if len(payload) >= 4 and payload[0] == 0x41 and payload[1] == 0x21:
+                dist_mil_km = (payload[2] << 8) | payload[3]
+                break
+
+        dist_clr_km = None
+        for payload in _isotp_query_id(c, func_id, extended_29bit, bytes([0x01, 0x31]), wait_s=0.20).values():
+            if len(payload) >= 4 and payload[0] == 0x41 and payload[1] == 0x31:
+                dist_clr_km = (payload[2] << 8) | payload[3]
+                break
+
+        primary = next((by_ecu[e] for e in PRIMARY_ECU_IDS if e in by_ecu), next(iter(by_ecu.values()), None))
+        return {
+            "port": c.port,
+            "mode": "im_readiness_readonly",
+            "bitrate": bitrate,
+            "extended_29bit": extended_29bit,
+            "primary": primary,
+            "distance_with_mil_km": dist_mil_km,
+            "distance_since_clear_km": dist_clr_km,
+            "distance_since_clear_mi": round(dist_clr_km * 0.621371, 1) if dist_clr_km is not None else None,
+            "by_ecu": by_ecu,
+        }
+
+
+def read_freeze_frame(
+    frame_idx: int = 0,
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Read strictly read-only SAE J1979 Mode 02 Freeze Frame snapshot."""
+    ff_pids = (0x04, 0x05, 0x06, 0x07, 0x0C, 0x0D, 0x0F, 0x11)
+    with OdderonSlcanClient(port) as c:
+        c.send_cmd("C")
+        c.send_cmd("S5" if bitrate == 250000 else "S6")
+        if "\x07" in c.send_cmd("O"):
+            raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+        func_id = 0x18DB33F1 if extended_29bit else 0x7DF
+        trig = _isotp_query_id(c, func_id, extended_29bit, bytes([0x02, 0x02, frame_idx & 0xFF]), wait_s=0.22)
+        trigger_dtc = None
+        for payload in trig.values():
+            if len(payload) >= 5 and payload[0] == 0x42 and payload[1] == 0x02:
+                trigger_dtc = decode_sae_j2012_dtc(payload[3], payload[4])
+                if trigger_dtc:
+                    break
+
+        snapshot: dict[str, Any] = {}
+        for pid in ff_pids:
+            resps = _isotp_query_id(c, func_id, extended_29bit, bytes([0x02, pid, frame_idx & 0xFF]), wait_s=0.16)
+            for payload in resps.values():
+                if len(payload) >= 4 and payload[0] == 0x42 and payload[1] == pid:
+                    dec = decode_mode01_value(pid, payload[3:])
+                    if dec.get("signal"):
+                        snapshot[dec["signal"]] = dec["value"]
+                        break
+        return {
+            "port": c.port,
+            "mode": "freeze_frame_readonly",
+            "frame": frame_idx,
+            "trigger_dtc": trigger_dtc,
+            "trigger_description": describe_dtc(trigger_dtc) if trigger_dtc else None,
+            "snapshot": snapshot,
+        }
+
+
+def run_battery_health_test(
+    duration_s: float = 10.0,
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Monitor 12V bus voltage (Mode 01 PID 0x42) to evaluate battery / crank sag / charging health."""
+    samples_v: list[float] = []
+    with OdderonSlcanClient(port) as c:
+        c.send_cmd("C")
+        c.send_cmd("S5" if bitrate == 250000 else "S6")
+        if "\x07" in c.send_cmd("O"):
+            raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+        t0 = time.monotonic()
+        req = encode_mode01_slcan_request(0x42, extended_29bit=extended_29bit)
+        while time.monotonic() - t0 < duration_s:
+            c._drain()
+            os.write(c.fd, (req + "\r").encode("ascii"))
+            for line in c.read_lines(0.15):
+                fr = parse_slcan_frame(line)
+                if fr is None:
+                    continue
+                dec = parse_mode01_can_reply(fr, expected_pid=0x42)
+                if dec and dec.get("value") is not None:
+                    samples_v.append(float(dec["value"]))
+                    break
+            time.sleep(0.10)
+
+    if not samples_v:
+        return {"port": c.port, "samples": 0, "verdict": "NO_DATA"}
+    vmin, vmax, vavg = min(samples_v), max(samples_v), sum(samples_v) / len(samples_v)
+    if vmax > 15.2:
+        verdict = "OVERCHARGING_WARNING"
+    elif vmin < 9.8:
+        verdict = "WEAK_BATTERY_CRANK_SAG"
+    elif vmax >= 13.4:
+        verdict = "CHARGING_GOOD"
+    elif vmin >= 12.2:
+        verdict = "BATTERY_RESTING_GOOD"
+    else:
+        verdict = "LOW_CHARGE"
+    return {
+        "port": c.port,
+        "duration_s": duration_s,
+        "samples": len(samples_v),
+        "min_v": round(vmin, 3),
+        "avg_v": round(vavg, 3),
+        "max_v": round(vmax, 3),
+        "verdict": verdict,
+    }
+
+
+def run_live_tui(
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    interval_s: float = 0.4,
+    port: str | None = None,
+) -> None:
+    """Zero-dependency live ANSI terminal dashboard for Odderon 5310 (Ctrl+C to exit)."""
+    pids = [0x0D, 0x5B, 0x0C, 0x2F, 0x05, 0x42, 0x11, 0x04, 0x06, 0x07, 0x0F]
+    vmin: float | None = None
+    vmax: float | None = None
+    with OdderonSlcanClient(port) as c:
+        c.send_cmd("C")
+        c.send_cmd("S5" if bitrate == 250000 else "S6")
+        if "\x07" in c.send_cmd("O"):
+            raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+        try:
+            while True:
+                t_loop = time.monotonic()
+                readings: dict[str, list[dict[str, Any]]] = {}
+                for pid in pids:
+                    req = encode_mode01_slcan_request(pid, extended_29bit=extended_29bit)
+                    c._drain()
+                    os.write(c.fd, (req + "\r").encode("ascii"))
+                    replies = []
+                    for line in c.read_lines(0.06):
+                        fr = parse_slcan_frame(line)
+                        if fr is not None:
+                            dec = parse_mode01_can_reply(fr, expected_pid=pid)
+                            if dec is not None:
+                                replies.append(dec)
+                    readings[f"0x{pid:02x}"] = replies
+                s = summarize_obd_snapshot(readings)
+                v = s.get("module_voltage")
+                if v is not None:
+                    vmin = v if vmin is None else min(vmin, v)
+                    vmax = v if vmax is None else max(vmax, v)
+                lines = [
+                    "\x1b[2J\x1b[H",
+                    "==============================================================",
+                    f"  ODDERON 5310 LIVE TELEMETRY TUI   ({c.port} @ {bitrate//1000}k {'29b' if extended_29bit else '11b'})",
+                    "==============================================================",
+                    f"  SPEED    : {s.get('speed_mph', '--'):>6} MPH   ({s.get('speed', '--')} km/h)",
+                    f"  HV SOC   : {s.get('hv_battery_soc', '--'):>6} %",
+                    f"  ENGINE   : {s.get('rpm', '--'):>6} RPM   | LOAD: {s.get('engine_load', '--')}%  THR: {s.get('throttle', '--')}%",
+                    f"  FUEL     : {s.get('fuel_level', '--'):>6} %     | STFT: {s.get('stft_bank1', '--')}%  LTFT: {s.get('ltft_bank1', '--')}%",
+                    f"  COOLANT  : {s.get('coolant_temp_f', '--'):>6} F     ({s.get('coolant_temp', '--')} C) | IAT: {s.get('intake_temp_f', '--')} F",
+                    f"  12V BUS  : {s.get('module_voltage', '--'):>6} V     (MIN: {vmin if vmin is not None else '--'}V  MAX: {vmax if vmax is not None else '--'}V)",
+                    "==============================================================",
+                    "  Press Ctrl+C to exit (READ-ONLY mode active)",
+                ]
+                print("\n".join(lines), flush=True)
+                rem = interval_s - (time.monotonic() - t_loop)
+                if rem > 0:
+                    time.sleep(rem)
+        except KeyboardInterrupt:
+            print("\nExited Odderon Live TUI.")
+
+
 def set_5310_view(view: str, port: str | None = None) -> dict[str, Any]:
-    """Switch the 5310's TFT LCD between 'cluster', 'monitor', 'dtcs', 'wireless', 'service', or 'toggle'."""
+    """Switch the 5310's TFT LCD between cluster/monitor/dtcs/wireless/service/graph/readiness/toggle."""
     code = {
         "cluster": "W0",
         "monitor": "W1",
         "dtcs": "W2",
         "wireless": "W3",
         "service": "W4",
+        "graph": "W5",
+        "readiness": "W6",
         "toggle": "WT",
     }[view]
     with OdderonSlcanClient(port) as c:

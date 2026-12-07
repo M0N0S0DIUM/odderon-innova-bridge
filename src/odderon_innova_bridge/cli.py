@@ -25,8 +25,12 @@ from .slcan_bridge import (
     poll_obd_mode01,
     query_can_status,
     read_ecu_info_uds22,
+    read_freeze_frame,
+    read_im_readiness,
     read_obd_dtcs,
     read_obd_vin,
+    run_battery_health_test,
+    run_live_tui,
     scan_all_systems_readonly,
     send_uds_command,
     set_5310_view,
@@ -163,8 +167,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cuds.add_argument("--port", help="Explicit /dev/ttyACMx path")
 
-    cv = sub.add_parser("can-view", help="Switch the 5310 TFT LCD view (cluster/monitor/dtcs/wireless/service/toggle)")
-    cv.add_argument("view", choices=["cluster", "monitor", "dtcs", "wireless", "service", "toggle"])
+    crdy = sub.add_parser("can-readiness", help="Read full SAE J1979 I/M Smog/Emissions Readiness monitors & MIL distance")
+    crdy.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    crdy.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    crdy.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cff = sub.add_parser("can-freeze-frame", help="Read SAE J1979 Mode 02 Freeze Frame snapshot (fault trigger + telemetry)")
+    cff.add_argument("--frame", type=int, default=0, help="Freeze frame index (default: 0)")
+    cff.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    cff.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    cff.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cbat = sub.add_parser("can-battery-test", help="Run live 12V battery / cranking sag / alternator-DC-DC health test")
+    cbat.add_argument("--duration", type=float, default=10.0, help="Test window in seconds (default: 10)")
+    cbat.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    cbat.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    cbat.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    ctui = sub.add_parser("can-live-tui", help="Launch live ANSI terminal telemetry dashboard (Ctrl+C to exit)")
+    ctui.add_argument("--interval", type=float, default=0.4, help="Refresh interval seconds (default: 0.4)")
+    ctui.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    ctui.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    ctui.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cv = sub.add_parser("can-view", help="Switch 5310 TFT LCD view (cluster/monitor/dtcs/wireless/service/graph/readiness/toggle)")
+    cv.add_argument("view", choices=["cluster", "monitor", "dtcs", "wireless", "service", "graph", "readiness", "toggle"])
     cv.add_argument("--port", help="Explicit /dev/ttyACMx path")
     return p
 
@@ -374,6 +401,49 @@ def main(argv: list[str] | None = None) -> int:
             ),
             args.mqtt_broker,
             args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-readiness":
+        _emit(
+            read_im_readiness(bitrate=args.bitrate, extended_29bit=not args.std11, port=args.port),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-freeze-frame":
+        _emit(
+            read_freeze_frame(
+                frame_idx=args.frame,
+                bitrate=args.bitrate,
+                extended_29bit=not args.std11,
+                port=args.port,
+            ),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-battery-test":
+        _emit(
+            run_battery_health_test(
+                duration_s=args.duration,
+                bitrate=args.bitrate,
+                extended_29bit=not args.std11,
+                port=args.port,
+            ),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-live-tui":
+        run_live_tui(
+            bitrate=args.bitrate,
+            extended_29bit=not args.std11,
+            interval_s=args.interval,
+            port=args.port,
         )
         return 0
 

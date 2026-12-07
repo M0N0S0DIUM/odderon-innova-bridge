@@ -2,7 +2,7 @@ CC      := arm-none-eabi-gcc
 OBJCOPY := arm-none-eabi-objcopy
 SIZE    := arm-none-eabi-size
 
-CFLAGS  := -mcpu=cortex-m4 -mthumb -O2 -ffreestanding -nostdlib -Wall -Wextra
+CFLAGS  := -mcpu=cortex-m4 -mthumb -Os -ffreestanding -nostdlib -Wall -Wextra
 LDFLAGS := -T linker_app.ld -lgcc
 
 TARGET  := odderon_5310_can_app

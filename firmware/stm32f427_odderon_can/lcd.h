@@ -44,6 +44,22 @@ typedef struct {
     char     status_msg[36];     /* Last service action outcome */
 } service_state_t;
 
+#define GRAPH_SAMPLES 70
+
+typedef struct {
+    uint8_t  channel;           /* 0=SPEED, 1=RPM, 2=HV SOC, 3=12V BUS, 4=THROTTLE, 5=COOLANT */
+    uint8_t  samples[GRAPH_SAMPLES]; /* 0..100 normalized plot height */
+    uint8_t  head;
+    uint8_t  count;
+    uint8_t  run_state;         /* 0=IDLE, 1=ARMED, 2=RUNNING, 3=DONE */
+    uint32_t launch_ms;
+    uint32_t t0_30_ms;
+    uint32_t t0_60_ms;
+    uint32_t best_0_60_ms;
+    uint8_t  peak_mph;
+    uint16_t peak_rpm;
+} perf_graph_t;
+
 typedef struct {
     int      has_speed;
     uint8_t  speed_kph;
@@ -57,8 +73,22 @@ typedef struct {
     int16_t  coolant_c;
     int      has_vbus;
     uint16_t vbus_mv;
+    uint16_t vbus_min_mv;
+    uint16_t vbus_max_mv;
     int      has_throttle;
     uint8_t  throttle_raw;
+    int      has_load;
+    uint8_t  load_raw;
+    int      has_stft;
+    uint8_t  stft_raw;
+    int      has_ltft;
+    uint8_t  ltft_raw;
+    int      has_iat;
+    int16_t  iat_c;
+    int      has_readiness;
+    uint8_t  im_b;
+    uint8_t  im_c;
+    uint8_t  im_d;
     uint32_t last_obd_ms;
 } obd_live_t;
 
@@ -68,18 +98,20 @@ void lcd_init_display(void);
 void lcd_set_madctl(uint8_t madctl, int invert);
 void lcd_show_banner(const char *title, const char *sub);
 
-/* view: 0 = CLUSTER, 1 = MONITOR, 2 = DTCS, 3 = WIRELESS, 4 = SERVICE */
+/* view: 0=CLUSTER, 1=MONITOR, 2=DTCS, 3=WIRELESS, 4=SERVICE, 5=GRAPH, 6=READINESS */
 void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
                    uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
                    uint32_t esr, uint8_t u6_r0b, int usb_ok, int muted,
                    const obd_live_t *obd, const dtc_state_t *dtcs,
-                   const esp32_status_t *esp, const service_state_t *svc);
+                   const esp32_status_t *esp, const service_state_t *svc,
+                   const perf_graph_t *perf);
 
 void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
                      uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
                      uint32_t esr, int usb_ok, int muted,
                      uint32_t last_id, int last_ext, const uint8_t *last_data, uint8_t last_dlc,
                      const obd_live_t *obd, const dtc_state_t *dtcs,
-                     const esp32_status_t *esp, const service_state_t *svc, uint32_t ms);
+                     const esp32_status_t *esp, const service_state_t *svc,
+                     const perf_graph_t *perf, uint32_t ms);
 
 #endif

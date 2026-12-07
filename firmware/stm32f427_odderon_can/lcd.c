@@ -75,6 +75,8 @@ static uint32_t g_c_foot  = 0xFFFFFFFFUL;
 static uint32_t g_c_dtc   = 0xFFFFFFFFUL;
 static uint32_t g_c_wifi  = 0xFFFFFFFFUL;
 static uint32_t g_c_svc   = 0xFFFFFFFFUL;
+static uint32_t g_c_graph = 0xFFFFFFFFUL;
+static uint32_t g_c_rdy   = 0xFFFFFFFFUL;
 
 static void reset_caches(void) {
     g_prev_mode = -1; g_prev_auto = -1; g_prev_bitrate = 0;
@@ -84,7 +86,7 @@ static void reset_caches(void) {
     g_c_speed = 0xFFFFFFFFUL; g_c_soc = 0xFFFFFFFFUL; g_c_rpm = 0xFFFFFFFFUL;
     g_c_fuel = 0xFFFFFFFFUL; g_c_cool = 0xFFFFFFFFUL; g_c_vbus = 0xFFFFFFFFUL;
     g_c_foot = 0xFFFFFFFFUL; g_c_dtc = 0xFFFFFFFFUL; g_c_wifi = 0xFFFFFFFFUL;
-    g_c_svc = 0xFFFFFFFFUL;
+    g_c_svc = 0xFFFFFFFFUL; g_c_graph = 0xFFFFFFFFUL; g_c_rdy = 0xFFFFFFFFUL;
 }
 
 static void lcd_delay_ms(volatile uint32_t ms) {
@@ -291,8 +293,8 @@ void lcd_init_display(void) {
 }
 
 static void draw_header(int view, int pro_unlocked) {
-    static const char *VNAMES[5] = { "CLUSTER", "MONITOR", "DTCS", "WIRELESS", "SERVICE" };
-    int vi = (view >= 0 && view < 5) ? view : 0;
+    static const char *VNAMES[7] = { "CLUSTER", "MONITOR", "DTCS", "WIRELESS", "SERVICE", "GRAPH", "READY" };
+    int vi = (view >= 0 && view < 7) ? view : 0;
     lcd_fill_rect(0, 0, g_lcd_w, 32, COL_HEADER);
     lcd_fill_rect(0, 32, g_lcd_w, 2, pro_unlocked ? COL_RED : COL_GREEN);
     lcd_draw_str(8, 9, "ODDERON", COL_WHITE, COL_HEADER, 2);
@@ -312,7 +314,8 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
                    uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
                    uint32_t esr, uint8_t u6_r0b, int usb_ok, int muted,
                    const obd_live_t *obd, const dtc_state_t *dtcs,
-                   const esp32_status_t *esp, const service_state_t *svc) {
+                   const esp32_status_t *esp, const service_state_t *svc,
+                   const perf_graph_t *perf) {
     reset_caches();
     lcd_fill_rect(0, 0, g_lcd_w, g_lcd_h, COL_BG);
     draw_header(view, svc->pro_unlocked);
@@ -372,16 +375,29 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
 
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
         lcd_draw_str(14, 217, "LINK BTN: TOGGLE WIFI+BLE  LD:CLU", COL_MUTED, COL_CARD, 1);
-    } else {
+    } else if (view == 4) {
         /* View 4: Pro Service & Bidirectional Diagnostic Menu */
         lcd_draw_box(8, 40, 304, 162, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
         lcd_draw_str(14, 217, "UP/DN:SEL  ENTER:RUN  ERASE:LOCK", COL_MUTED, COL_CARD, 1);
+    } else if (view == 5) {
+        /* View 5: Live Waveform Grapher + 0-60 Timer + 12V Battery Health */
+        lcd_draw_box(8, 40, 304, 102, COL_CARD, COL_BORDER);
+        lcd_draw_box(8, 148, 196, 54, COL_CARD, COL_BORDER);
+        lcd_draw_box(210, 148, 102, 54, COL_CARD, COL_BORDER);
+        lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
+        lcd_draw_str(14, 217, "UP/DN:CHAN  ENTER:RST  LD:CLU", COL_MUTED, COL_CARD, 1);
+    } else {
+        /* View 6: I/M Smog Readiness Matrix + Pro Fuel Trims & Load */
+        lcd_draw_box(8, 40, 304, 96, COL_CARD, COL_BORDER);
+        lcd_draw_box(8, 142, 304, 60, COL_CARD, COL_BORDER);
+        lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
+        lcd_draw_str(14, 217, "I/M EMISSIONS + TRIMS   LD:CLU", COL_MUTED, COL_CARD, 1);
     }
 
     uint8_t z[8] = {0};
     lcd_update_live(view, can_mode, auto_obd, bitrate, rx_cnt, tx_cnt, blk_cnt,
-                    esr, usb_ok, muted, 0, 0, z, 0, obd, dtcs, esp, svc, 0);
+                    esr, usb_ok, muted, 0, 0, z, 0, obd, dtcs, esp, svc, perf, 0);
 }
 
 static void update_cluster_view(int can_mode, int auto_obd, uint32_t rx_cnt,
@@ -799,12 +815,243 @@ static void update_service_view(const service_state_t *svc, uint32_t ms) {
     }
 }
 
+static void fmt_tenths_s(uint32_t ms, char *buf) {
+    uint32_t s = ms / 1000U;
+    uint32_t h = (ms % 1000U) / 10U; /* hundredths */
+    fmt_u32_dec(s, buf, 1);
+    uint16_t n = str_len_u16(buf);
+    buf[n++] = '.';
+    buf[n++] = (char)('0' + (h / 10U));
+    buf[n++] = (char)('0' + (h % 10U));
+    buf[n++] = 'S';
+    buf[n] = '\0';
+}
+
+static void fmt_volts_short(uint16_t mv, char *buf) {
+    if (mv == 0) { buf[0] = '-'; buf[1] = '-'; buf[2] = '.'; buf[3] = '-'; buf[4] = 'V'; buf[5] = '\0'; return; }
+    uint32_t w = mv / 1000U;
+    uint32_t t = ((mv % 1000U) + 50U) / 100U;
+    if (t == 10U) { w++; t = 0; }
+    fmt_u32_dec(w, buf, 1);
+    uint16_t n = str_len_u16(buf);
+    buf[n++] = '.'; buf[n++] = (char)('0' + t); buf[n++] = 'V'; buf[n] = '\0';
+}
+
+static void fmt_trim_pct(uint8_t raw, char *buf) {
+    /* SAE J1979 Fuel Trim: (raw - 128) * 100 / 128 % */
+    int32_t val = (((int32_t)raw - 128) * 100) / 128;
+    int p = 0;
+    if (val > 0) buf[p++] = '+';
+    else if (val < 0) { buf[p++] = '-'; val = -val; }
+    fmt_u32_dec((uint32_t)val, &buf[p], 1);
+    uint16_t n = str_len_u16(buf);
+    buf[n++] = '%'; buf[n] = '\0';
+}
+
+static void update_graph_view(const obd_live_t *obd, const perf_graph_t *perf, uint32_t ms) {
+    uint32_t live_ms = (perf->run_state == 2) ? (ms - perf->launch_ms) : 0U;
+    uint32_t key = (((uint32_t)perf->channel) | ((uint32_t)perf->head << 4)
+                 | ((uint32_t)perf->count << 11) | ((uint32_t)perf->run_state << 18)
+                 | ((uint32_t)perf->peak_mph << 21)) ^ (live_ms / 100U) ^ ((uint32_t)obd->vbus_mv << 3);
+    if (key == g_c_graph) return;
+    g_c_graph = key;
+
+    static const char *CHNAMES[6] = {
+        "LIVE: SPEED (MPH)", "LIVE: ENGINE RPM", "LIVE: HV BATTERY SOC",
+        "LIVE: 12V BUS VOLTS", "LIVE: THROTTLE (%)", "LIVE: COOLANT (F)"
+    };
+    uint8_t ch = (perf->channel < 6U) ? perf->channel : 0U;
+    char vbuf[16];
+    vbuf[0] = '-'; vbuf[1] = '-'; vbuf[2] = '\0';
+    uint16_t gcol = COL_GREEN;
+
+    if (ch == 0 && obd->has_speed) {
+        uint32_t mph = ((uint32_t)obd->speed_kph * 621U + 500U) / 1000U;
+        fmt_u32_dec(mph, vbuf, 1); gcol = COL_CYAN;
+    } else if (ch == 1 && obd->has_rpm) {
+        fmt_u32_dec(obd->rpm, vbuf, 1); gcol = COL_AMBER;
+    } else if (ch == 2 && obd->has_soc) {
+        uint32_t pct = ((uint32_t)obd->soc_raw * 100U + 127U) / 255U;
+        fmt_u32_dec(pct, vbuf, 1); uint16_t n = str_len_u16(vbuf); vbuf[n++] = '%'; vbuf[n] = '\0';
+        gcol = COL_GREEN;
+    } else if (ch == 3 && obd->has_vbus) {
+        fmt_volts_short(obd->vbus_mv, vbuf); gcol = COL_CYAN;
+    } else if (ch == 4 && obd->has_throttle) {
+        uint32_t pct = ((uint32_t)obd->throttle_raw * 100U + 127U) / 255U;
+        fmt_u32_dec(pct, vbuf, 1); uint16_t n = str_len_u16(vbuf); vbuf[n++] = '%'; vbuf[n] = '\0';
+        gcol = COL_AMBER;
+    } else if (ch == 5 && obd->has_coolant) {
+        int f = ((int)obd->coolant_c * 9) / 5 + 32;
+        int p = 0; if (f < 0) { vbuf[p++] = '-'; f = -f; }
+        fmt_u32_dec((uint32_t)f, &vbuf[p], 1); uint16_t n = str_len_u16(vbuf); vbuf[n++] = 'F'; vbuf[n] = '\0';
+        gcol = COL_RED;
+    }
+
+    /* Top header line inside graph card */
+    lcd_fill_rect(12, 44, 296, 18, COL_CARD);
+    lcd_draw_str(16, 48, CHNAMES[ch], COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(222, 45, vbuf, gcol, COL_CARD, 2);
+
+    /* 280 x 70 live oscilloscope sparkline plot (70 samples x 4px wide) */
+    const uint16_t gx = 20, gy = 66, gw = 280, gh = 70;
+    lcd_fill_rect(gx, gy, gw, gh, COL_BG);
+    lcd_fill_rect(gx, (uint16_t)(gy + gh / 2U), gw, 1, COL_BAR_BG); /* 50% grid line */
+    uint8_t n = perf->count;
+    if (n > GRAPH_SAMPLES) n = GRAPH_SAMPLES;
+    for (uint8_t i = 0; i < n; i++) {
+        uint8_t idx = (uint8_t)((perf->head + GRAPH_SAMPLES - n + i) % GRAPH_SAMPLES);
+        uint8_t pct = perf->samples[idx];
+        if (pct > 100U) pct = 100U;
+        uint16_t bh = (uint16_t)((pct * (gh - 4U)) / 100U);
+        if (bh < 2U) bh = 2U;
+        uint16_t x = (uint16_t)(gx + (uint16_t)(GRAPH_SAMPLES - n + i) * 4U);
+        uint16_t y = (uint16_t)(gy + gh - bh);
+        lcd_fill_rect(x, y, 3, bh, COL_GREEN_DIM);
+        lcd_fill_rect(x, y, 3, 2, gcol);
+    }
+
+    /* Bottom-left card: 0-30 / 0-60 MPH Performance Timer */
+    lcd_fill_rect(12, 152, 188, 46, COL_CARD);
+    const char *rst = (perf->run_state == 1) ? "ARMED - LAUNCH!"
+                    : (perf->run_state == 2 ? "TIMING..."
+                    : (perf->run_state == 3 ? "RUN COMPLETE" : "0-60 PERF TIMER"));
+    uint16_t rcol = (perf->run_state == 1) ? COL_GREEN
+                  : (perf->run_state == 2 ? COL_AMBER
+                  : (perf->run_state == 3 ? COL_CYAN : COL_MUTED));
+    lcd_draw_str(16, 154, rst, rcol, COL_CARD, 1);
+
+    char t30[10], t60[10];
+    if (perf->t0_30_ms > 0) fmt_tenths_s(perf->t0_30_ms, t30);
+    else { t30[0]='-'; t30[1]='-'; t30[2]='.'; t30[3]='-'; t30[4]='-'; t30[5]='S'; t30[6]='\0'; }
+    if (perf->t0_60_ms > 0) fmt_tenths_s(perf->t0_60_ms, t60);
+    else if (perf->run_state == 2) fmt_tenths_s(live_ms, t60);
+    else { t60[0]='-'; t60[1]='-'; t60[2]='.'; t60[3]='-'; t60[4]='-'; t60[5]='S'; t60[6]='\0'; }
+
+    lcd_draw_str(16, 168, "0-30:", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(50, 168, t30, COL_WHITE, COL_CARD, 1);
+    lcd_draw_str(108, 168, "0-60:", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(142, 168, t60, COL_CYAN, COL_CARD, 1);
+
+    char pk[24];
+    pk[0] = 'P'; pk[1] = 'K'; pk[2] = ':'; pk[3] = '\0';
+    fmt_u32_dec(perf->peak_mph, &pk[3], 1);
+    lcd_draw_str(16, 184, pk, COL_WHITE, COL_CARD, 1);
+    lcd_draw_str(62, 184, "MPH", COL_MUTED, COL_CARD, 1);
+    if (perf->best_0_60_ms > 0) {
+        char bs[12]; fmt_tenths_s(perf->best_0_60_ms, bs);
+        lcd_draw_str(96, 184, "BEST:", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(130, 184, bs, COL_GREEN, COL_CARD, 1);
+    }
+
+    /* Bottom-right card: 12V Battery & Charging Health */
+    lcd_fill_rect(214, 152, 94, 46, COL_CARD);
+    const char *hst = !obd->has_vbus ? "12V WAIT"
+                    : (obd->vbus_min_mv > 0 && obd->vbus_min_mv < 10500U ? "WEAK BAT"
+                    : (obd->vbus_max_mv >= 13400U ? "CHG GOOD" : "BAT GOOD"));
+    uint16_t hcol = !obd->has_vbus ? COL_MUTED
+                  : (obd->vbus_min_mv > 0 && obd->vbus_min_mv < 10500U ? COL_RED : COL_GREEN);
+    lcd_draw_str(218, 154, hst, hcol, COL_CARD, 1);
+
+    char vmin[12], vmax[12];
+    fmt_volts_short(obd->vbus_min_mv, vmin);
+    fmt_volts_short(obd->vbus_max_mv, vmax);
+    lcd_draw_str(218, 168, "MIN:", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(246, 168, vmin, COL_WHITE, COL_CARD, 1);
+    lcd_draw_str(218, 184, "MAX:", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(246, 184, vmax, COL_CYAN, COL_CARD, 1);
+}
+
+static void draw_im_pill(uint16_t x, uint16_t y, const char *name, int avail, int inc) {
+    uint16_t bg = !avail ? COL_HEADER : (inc ? COL_HEADER : COL_GREEN_DIM);
+    uint16_t bd = !avail ? COL_BORDER : (inc ? COL_AMBER : COL_GREEN);
+    uint16_t fg = !avail ? COL_MUTED  : (inc ? COL_AMBER : COL_GREEN);
+    const char *st = !avail ? "N/A" : (inc ? "INC" : "RDY");
+    lcd_draw_box(x, y, 68, 28, bg, bd);
+    lcd_draw_centered((uint16_t)(x + 34U), (uint16_t)(y + 4U), name, COL_WHITE, bg, 1);
+    lcd_draw_centered((uint16_t)(x + 34U), (uint16_t)(y + 16U), st, fg, bg, 1);
+}
+
+static void update_readiness_view(const obd_live_t *obd, const dtc_state_t *dtcs) {
+    uint32_t key = (((uint32_t)obd->has_readiness) | ((uint32_t)obd->im_b << 1)
+                 | ((uint32_t)obd->im_c << 9) | ((uint32_t)obd->im_d << 17))
+                 ^ ((uint32_t)obd->load_raw << 2) ^ ((uint32_t)obd->stft_raw << 10)
+                 ^ ((uint32_t)obd->ltft_raw << 18) ^ ((uint32_t)(obd->iat_c + 100) << 5)
+                 ^ ((uint32_t)dtcs->mil_on << 29);
+    if (key == g_c_rdy) return;
+    g_c_rdy = key;
+
+    /* Top Card: I/M Emissions Readiness 4x2 Grid */
+    lcd_fill_rect(12, 44, 296, 88, COL_CARD);
+    uint8_t b = obd->im_b, c = obd->im_c, d = obd->im_d;
+    int av[8] = {
+        obd->has_readiness && ((b >> 0) & 1), obd->has_readiness && ((b >> 1) & 1),
+        obd->has_readiness && ((b >> 2) & 1), obd->has_readiness && ((c >> 0) & 1),
+        obd->has_readiness && ((c >> 2) & 1), obd->has_readiness && ((c >> 5) & 1),
+        obd->has_readiness && ((c >> 6) & 1), obd->has_readiness && ((c >> 7) & 1)
+    };
+    int inc[8] = {
+        (b >> 4) & 1, (b >> 5) & 1, (b >> 6) & 1, (d >> 0) & 1,
+        (d >> 2) & 1, (d >> 5) & 1, (d >> 6) & 1, (d >> 7) & 1
+    };
+    static const char *MNAMES[8] = { "MISFIRE", "FUEL", "COMP", "CATALYST", "EVAP", "O2 SNS", "O2 HTR", "EGR/VVT" };
+    int inc_cnt = 0;
+    for (int i = 0; i < 8; i++) if (av[i] && inc[i]) inc_cnt++;
+
+    lcd_draw_str(16, 48, "I/M EMISSIONS MONITORS", COL_MUTED, COL_CARD, 1);
+    const char *vstr = !obd->has_readiness ? "WAITING..."
+                     : (dtcs->mil_on ? "MIL ON (FAIL)"
+                     : (inc_cnt == 0 ? "SMOG READY" : "INCOMPLETE"));
+    uint16_t vcol = !obd->has_readiness ? COL_MUTED
+                  : (dtcs->mil_on ? COL_RED : (inc_cnt == 0 ? COL_GREEN : COL_AMBER));
+    lcd_draw_str(210, 48, vstr, vcol, COL_CARD, 1);
+
+    for (int i = 0; i < 8; i++) {
+        uint16_t px = (uint16_t)(16U + (uint16_t)(i & 3) * 73U);
+        uint16_t py = (uint16_t)(64U + (uint16_t)(i >> 2) * 34U);
+        draw_im_pill(px, py, MNAMES[i], av[i], inc[i]);
+    }
+
+    /* Bottom Card: Pro Engine Fuel Trims, Load & Intake Temp */
+    lcd_fill_rect(12, 146, 296, 52, COL_CARD);
+    static const char *PLBL[4] = { "ENG LOAD", "STFT B1", "LTFT B1", "INTAKE" };
+    char pval[4][12];
+    uint16_t pcol[4] = { COL_CYAN, COL_GREEN, COL_GREEN, COL_WHITE };
+    for (int i = 0; i < 4; i++) { pval[i][0] = '-'; pval[i][1] = '-'; pval[i][2] = '\0'; }
+
+    if (obd->has_load) {
+        uint32_t pct = ((uint32_t)obd->load_raw * 100U + 127U) / 255U;
+        fmt_u32_dec(pct, pval[0], 1); uint16_t n = str_len_u16(pval[0]); pval[0][n++] = '%'; pval[0][n] = '\0';
+    }
+    if (obd->has_stft) {
+        fmt_trim_pct(obd->stft_raw, pval[1]);
+        int32_t v = (((int32_t)obd->stft_raw - 128) * 100) / 128;
+        if (v < -10 || v > 10) pcol[1] = COL_AMBER;
+    }
+    if (obd->has_ltft) {
+        fmt_trim_pct(obd->ltft_raw, pval[2]);
+        int32_t v = (((int32_t)obd->ltft_raw - 128) * 100) / 128;
+        if (v < -10 || v > 10) pcol[2] = COL_AMBER;
+    }
+    if (obd->has_iat) {
+        int f = ((int)obd->iat_c * 9) / 5 + 32;
+        int p = 0; if (f < 0) { pval[3][p++] = '-'; f = -f; }
+        fmt_u32_dec((uint32_t)f, &pval[3][p], 1); uint16_t n = str_len_u16(pval[3]); pval[3][n++] = 'F'; pval[3][n] = '\0';
+    }
+
+    for (int i = 0; i < 4; i++) {
+        uint16_t cx = (uint16_t)(48U + (uint16_t)i * 74U);
+        lcd_draw_centered(cx, 152, PLBL[i], COL_MUTED, COL_CARD, 1);
+        lcd_draw_centered(cx, 170, pval[i], pcol[i], COL_CARD, 2);
+    }
+}
+
 void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
                      uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
                      uint32_t esr, int usb_ok, int muted,
                      uint32_t last_id, int last_ext, const uint8_t *last_data, uint8_t last_dlc,
                      const obd_live_t *obd, const dtc_state_t *dtcs,
-                     const esp32_status_t *esp, const service_state_t *svc, uint32_t ms) {
+                     const esp32_status_t *esp, const service_state_t *svc,
+                     const perf_graph_t *perf, uint32_t ms) {
     if (svc->pro_unlocked != g_prev_pro) {
         g_prev_pro = svc->pro_unlocked;
         draw_header(view, svc->pro_unlocked);
@@ -821,8 +1068,12 @@ void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
         update_dtc_view(dtcs);
     } else if (view == 3) {
         update_wireless_view(esp);
-    } else {
+    } else if (view == 4) {
         update_service_view(svc, ms);
+    } else if (view == 5) {
+        update_graph_view(obd, perf, ms);
+    } else {
+        update_readiness_view(obd, dtcs);
     }
 
     if (muted != g_prev_muted) {

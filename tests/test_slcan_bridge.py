@@ -9,6 +9,8 @@ import pytest
 
 from odderon_innova_bridge.dtc_lookup import describe_dtc
 from odderon_innova_bridge.slcan_bridge import (
+    _encode_isotp_tx_frames,
+    decode_im_readiness,
     decode_obd_dtc_payload,
     decode_sae_j2012_dtc,
     decode_uds19_dtc_payload,
@@ -22,6 +24,7 @@ from odderon_innova_bridge.slcan_bridge import (
     send_uds_command,
     summarize_obd_snapshot,
 )
+from odderon_innova_bridge.vci_protocol import decode_mode01_value
 
 
 def test_parse_slcan_11bit_and_29bit_frames() -> None:
@@ -146,3 +149,38 @@ def test_uds_safety_guard_blocks_writes_without_explicit_flag() -> None:
     ):
         with pytest.raises(PermissionError):
             send_uds_command(0x18DA10F1, dangerous, allow_write=False)
+
+
+def test_decode_im_readiness_and_extended_pids() -> None:
+    # MIL OFF, 0 DTCs, Spark ignition, Misfire/Fuel/Comp ready, Catalyst+EVAP+O2+O2Htr+EGR ready
+    rdy = decode_im_readiness(bytes([0x00, 0x07, 0xE5, 0x00]))
+    assert rdy["mil_on"] is False
+    assert rdy["smog_ready"] is True
+    assert rdy["monitors"]["catalyst"] == "READY"
+    assert rdy["monitors"]["evap_system"] == "READY"
+    assert rdy["monitors"]["secondary_air"] == "N/A"
+
+    # EVAP incomplete (bit 2 in byte D) -> not smog ready
+    inc = decode_im_readiness(bytes([0x00, 0x07, 0xE5, 0x04]))
+    assert inc["smog_ready"] is False
+    assert inc["incomplete_monitors"] == ["evap_system"]
+
+    # Fuel trims, timing, MAF, oil temp
+    assert decode_mode01_value(0x06, bytes([128]))["value"] == 0.0
+    assert decode_mode01_value(0x07, bytes([144]))["value"] == 12.5
+    assert decode_mode01_value(0x0E, bytes([158]))["value"] == 15.0
+    assert decode_mode01_value(0x10, bytes([0x01, 0xF4]))["value"] == 5.0
+    assert decode_mode01_value(0x5C, bytes([130]))["value"] == 90.0
+
+
+def test_encode_isotp_single_and_multiframe_tx() -> None:
+    sf = _encode_isotp_tx_frames(0x7E0, False, bytes([0x22, 0xF1, 0x90]))
+    assert sf == ["t7E080322F19055555555"]
+
+    # 20-byte UDS 0x2E F1 90 + 17-char VIN -> 1 First Frame (6 bytes) + 2 Consecutive Frames (7 + 7 bytes)
+    payload = bytes([0x2E, 0xF1, 0x90]) + b"1HGCY2F80RA000123"
+    mf = _encode_isotp_tx_frames(0x18DA10F1, True, payload)
+    assert len(mf) == 3
+    assert mf[0].startswith("T18DA10F1810142EF190")
+    assert mf[1].startswith("T18DA10F1821")
+    assert mf[2].startswith("T18DA10F1822")
