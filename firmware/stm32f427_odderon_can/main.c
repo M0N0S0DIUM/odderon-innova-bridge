@@ -1047,7 +1047,7 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
     if (len == 0) return;
     g_last_wireless_ms = g_ms;
 
-    char reply[160];
+    char reply[256];
     int rp = 0;
     static const char H[] = "0123456789ABCDEF";
 
@@ -1197,14 +1197,14 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
     if (n == 0) {
         esp32_send_reply(chan, link, "NO DATA\r\r>", 10);
     } else {
-        for (int r = 0; r < n && rp < 130; r++) {
+        for (int r = 0; r < n && rp < 216; r++) {
             if (g_elm_headers) {
                 uint32_t id = resps[r].ecu_id;
                 int digits = resps[r].ext ? 8 : 3;
                 for (int d = digits - 1; d >= 0; d--) reply[rp++] = H[(id >> (d * 4)) & 0xFU];
                 if (g_elm_spaces) reply[rp++] = ' ';
             }
-            for (uint8_t i = 0; i < resps[r].len && rp < 145; i++) {
+            for (uint8_t i = 0; i < resps[r].len && rp < 244; i++) {
                 reply[rp++] = H[resps[r].payload[i] >> 4];
                 reply[rp++] = H[resps[r].payload[i] & 0xFU];
                 if (g_elm_spaces && (uint8_t)(i + 1) < resps[r].len) reply[rp++] = ' ';

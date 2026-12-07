@@ -391,3 +391,11 @@ def test_usb_boot_flash_validates_size_and_vectors_before_erase() -> None:
         mod.validate_app_image(struct.pack("<II", 0x2002FF00, 0x08004050))  # Missing Thumb bit
     with pytest.raises(ValueError, match="Reset_Handler"):
         mod.validate_app_image(struct.pack("<II", 0x2002FF00, 0x08010001))  # Past 48 KB slot
+
+
+def test_parse_did_ranges() -> None:
+    from odderon_innova_bridge.slcan_bridge import parse_did_ranges
+
+    assert parse_did_ranges("F187,F189-F18B,7029") == [0xF187, 0xF189, 0xF18A, 0xF18B, 0x7029]
+    with pytest.raises(ValueError):
+        parse_did_ranges("F190-F180")

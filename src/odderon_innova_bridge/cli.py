@@ -23,6 +23,7 @@ from .hid_protocol import decode_hid_report_descriptor
 from .mqtt_pub import publish_json
 from .slcan_bridge import (
     discover_obd_pids,
+    discover_vehicle_deep,
     generate_inspection_report,
     manage_5310_blackbox,
     poll_obd_mode01,
@@ -227,6 +228,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     cdtc = sub.add_parser("dtc-lookup", help="Offline SAE J2012 & Honda/Acura DTC code description lookup")
     cdtc.add_argument("codes", nargs="+", help="One or more DTC codes (e.g. P0420 P1456 P0A80 U1280)")
+
+    cdeep = sub.add_parser("can-discover-deep", help="Strictly read-only deep harvester: all Mode 01/09 PIDs + UDS 0x22 DID sweep + optional passive CAN sniff")
+    cdeep.add_argument("--did-ranges", default="F180-F1A0,2000-203F,7000-7040,0100-013F", help="Comma-separated hex UDS 0x22 DID ranges to probe")
+    cdeep.add_argument("--sniff", type=float, default=0.0, help="Optional passive listen-only CAN sniff seconds before polling")
+    cdeep.add_argument("--out", help="Output JSONL file path for all raw discovered data points")
+    cdeep.add_argument("--bitrate", type=int, default=500000, choices=[125000, 250000, 500000])
+    cdeep.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    cdeep.add_argument("--mscan", action="store_true", help="Switch U6 mux to MS-CAN (pins 3 & 11)")
+    cdeep.add_argument("--port", help="Explicit /dev/ttyACMx path")
     return p
 
 
@@ -536,6 +546,22 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "dtc-lookup":
         _emit({c.upper(): describe_dtc(c) for c in args.codes})
+        return 0
+
+    if args.cmd == "can-discover-deep":
+        _emit(
+            discover_vehicle_deep(
+                bitrate=args.bitrate,
+                extended_29bit=not args.std11,
+                mscan=args.mscan,
+                did_ranges=args.did_ranges,
+                sniff_s=args.sniff,
+                out_jsonl=args.out,
+                port=args.port,
+            ),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
         return 0
 
     return 1

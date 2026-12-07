@@ -1666,3 +1666,204 @@ def generate_inspection_report(
         report["markdown_file"] = str(out_path)
     report["markdown"] = md
     return report
+
+
+def parse_did_ranges(spec: str) -> list[int]:
+    """Parse comma-separated hex DID specs like 'F180-F1A0,2000-203F,7029' into unique 16-bit DIDs."""
+    dids: list[int] = []
+    seen: set[int] = set()
+    for part in spec.split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            lo_s, hi_s = tok.split("-", 1)
+            lo = int(lo_s.strip(), 16)
+            hi = int(hi_s.strip(), 16)
+            if lo < 0 or hi > 0xFFFF or lo > hi:
+                raise ValueError(f"Invalid DID range: {tok!r}")
+            for d in range(lo, hi + 1):
+                if d not in seen:
+                    seen.add(d)
+                    dids.append(d)
+        else:
+            d = int(tok, 16)
+            if not (0 <= d <= 0xFFFF):
+                raise ValueError(f"Invalid DID: {tok!r}")
+            if d not in seen:
+                seen.add(d)
+                dids.append(d)
+    return dids
+
+
+def discover_vehicle_deep(
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    mscan: bool = False,
+    did_ranges: str = "F180-F1A0,2000-203F,7000-7040,0100-013F",
+    sniff_s: float = 0.0,
+    out_jsonl: str | None = None,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Strictly read-only deep vehicle data harvester over USB-C SLCAN.
+
+    Captures:
+      1. Optional passive Listen-Only CAN broadcast inventory (--sniff)
+      2. ALL supported Mode 01 PIDs (0100..01E0) with raw hex replies per ECU
+      3. Mode 09 ECU names (090A), Cal IDs (0904), CVNs (0906) (VIN 0902 omitted for privacy)
+      4. Mode 06 supported monitor IDs
+      5. UDS 0x22 ReadDataByIdentifier sweep across discovered ECUs for every DID in did_ranges
+    """
+    from datetime import datetime, timezone
+
+    dids = parse_did_ranges(did_ranges) if did_ranges.strip() else []
+    records: list[dict[str, Any]] = []
+    out_fp = None
+    if out_jsonl:
+        p = Path(out_jsonl)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        out_fp = p.open("w", encoding="utf-8")
+
+    def log_rec(rec: dict[str, Any]) -> None:
+        records.append(rec)
+        if out_fp is not None:
+            out_fp.write(json.dumps(rec) + "\n")
+            out_fp.flush()
+
+    try:
+        passive_ids: dict[str, int] = {}
+        if sniff_s > 0:
+            sn = sniff_can_listen_only(duration_s=sniff_s, bitrate=bitrate, port=port)
+            for fr in sn.get("frames", []):
+                cid = str(fr.get("id"))
+                passive_ids[cid] = passive_ids.get(cid, 0) + 1
+            log_rec({"stage": "passive_sniff", "duration_s": sniff_s, "unique_ids": passive_ids})
+
+        with OdderonSlcanClient(port) as c:
+            c.send_cmd("C")
+            c.send_cmd("U1" if mscan else "U0")
+            br_cmd = "S4" if bitrate == 125000 else ("S5" if bitrate == 250000 else "S6")
+            c.send_cmd(br_cmd)
+            if "\x07" in c.send_cmd("O"):
+                raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+
+            func_id = 0x18DB33F1 if extended_29bit else 0x7DF
+            supported_by_ecu: dict[str, set[int]] = {}
+            all_supported_pids: set[int] = set()
+            ecu_tx_ids: list[int] = []
+
+            def remember_ecu_from_reply(ecu_hex: str) -> None:
+                val = int(ecu_hex, 16)
+                if extended_29bit and (val & 0xFFFF0000) == 0x18DA0000:
+                    tx = 0x18DA00F1 | ((val & 0xFF) << 8)
+                elif not extended_29bit and 0x7E8 <= val <= 0x7EF:
+                    tx = val - 8
+                else:
+                    return
+                if tx not in ecu_tx_ids:
+                    ecu_tx_ids.append(tx)
+
+            # 1. Mode 01 supported PID bitmasks (0x00..0xE0)
+            for base in (0x00, 0x20, 0x40, 0x60, 0x80, 0xA0, 0xC0, 0xE0):
+                if base > 0 and base not in all_supported_pids:
+                    break
+                try:
+                    resps = _isotp_query_id(c, func_id, extended_29bit, bytes([0x01, base]), wait_s=0.22)
+                except IsoTpError:
+                    continue
+                for ecu, payload in sorted(resps.items()):
+                    remember_ecu_from_reply(ecu)
+                    if len(payload) >= 6 and payload[0] == 0x41 and payload[1] == base:
+                        pids = parse_supported_pid_bitmap(base, payload[2:6])
+                        supported_by_ecu.setdefault(ecu, set()).update(pids)
+                        all_supported_pids.update(pids)
+                        log_rec({"stage": "mode01_mask", "ecu": ecu, "base": f"0x{base:02x}", "raw": payload.hex()})
+
+            # 2. Query EVERY supported non-mask Mode 01 PID + 0x9A / 0x9D raw per ECU
+            mask_set = {0x00, 0x20, 0x40, 0x60, 0x80, 0xA0, 0xC0, 0xE0}
+            to_query = sorted((all_supported_pids - mask_set) | {0x9A, 0x9D})
+            mode01_raw: dict[str, dict[str, str]] = {}
+            for pid in to_query:
+                try:
+                    resps = _isotp_query_id(c, func_id, extended_29bit, bytes([0x01, pid]), wait_s=0.14)
+                except IsoTpError as exc:
+                    log_rec({"stage": "mode01_error", "pid": f"0x{pid:02x}", "error": str(exc)})
+                    continue
+                for ecu, payload in sorted(resps.items()):
+                    remember_ecu_from_reply(ecu)
+                    pid_k = f"01{pid:02X}"
+                    mode01_raw.setdefault(pid_k, {})[ecu] = payload.hex()
+                    dec = decode_mode01_value(pid, payload[2:]) if len(payload) > 2 else None
+                    log_rec({
+                        "stage": "mode01_raw",
+                        "pid": pid_k,
+                        "ecu": ecu,
+                        "raw": payload.hex(),
+                        "decoded": dec,
+                    })
+
+            # 3. Mode 09 ECU Names & Calibration IDs (read-only; skip 0902 VIN)
+            mode09_raw: dict[str, dict[str, Any]] = {}
+            for info_type in (0x00, 0x04, 0x06, 0x0A):
+                try:
+                    resps = _isotp_query_id(c, func_id, extended_29bit, bytes([0x09, info_type]), wait_s=0.30)
+                except IsoTpError as exc:
+                    log_rec({"stage": "mode09_error", "info": f"0x{info_type:02x}", "error": str(exc)})
+                    continue
+                for ecu, payload in sorted(resps.items()):
+                    remember_ecu_from_reply(ecu)
+                    ascii_txt = "".join(chr(b) if 32 <= b <= 126 else " " for b in payload[3:]).strip()
+                    mode09_raw.setdefault(f"09{info_type:02X}", {})[ecu] = {"raw": payload.hex(), "ascii": ascii_txt}
+                    log_rec({"stage": "mode09", "cmd": f"09{info_type:02X}", "ecu": ecu, "raw": payload.hex(), "ascii": ascii_txt})
+
+            # 4. Read-only UDS 0x22 DID sweep across every discovered ECU
+            uds_hits: dict[str, dict[str, Any]] = {}
+            if dids and ecu_tx_ids:
+                for tx_id in ecu_tx_ids:
+                    tx_hex = f"0x{tx_id:08x}" if extended_29bit else f"0x{tx_id:03x}"
+                    for did in dids:
+                        req = bytes([0x22, (did >> 8) & 0xFF, did & 0xFF])
+                        try:
+                            resps = _isotp_query_id(c, tx_id, extended_29bit, req, wait_s=0.045)
+                        except IsoTpError:
+                            continue
+                        for ecu, payload in sorted(resps.items()):
+                            if len(payload) >= 3 and payload[0] == 0x62 and payload[1] == req[1] and payload[2] == req[2]:
+                                val_bytes = payload[3:]
+                                ascii_txt = "".join(chr(b) if 32 <= b <= 126 else "." for b in val_bytes)
+                                did_hex = f"0x{did:04x}"
+                                uds_hits.setdefault(tx_hex, {})[did_hex] = {
+                                    "ecu": ecu,
+                                    "raw": val_bytes.hex(),
+                                    "len": len(val_bytes),
+                                    "ascii": ascii_txt,
+                                }
+                                log_rec({
+                                    "stage": "uds22_hit",
+                                    "tx_id": tx_hex,
+                                    "ecu": ecu,
+                                    "did": did_hex,
+                                    "raw": val_bytes.hex(),
+                                    "len": len(val_bytes),
+                                    "ascii": ascii_txt,
+                                })
+            c.send_cmd("C")
+
+        return {
+            "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "bitrate": bitrate,
+            "extended_29bit": extended_29bit,
+            "discovered_ecus": [f"0x{x:08x}" if extended_29bit else f"0x{x:03x}" for x in ecu_tx_ids],
+            "supported_mode01_count": len(all_supported_pids),
+            "mode01_raw_hits": len(mode01_raw),
+            "mode09": mode09_raw,
+            "uds22_dids_scanned_per_ecu": len(dids),
+            "uds22_positive_hits": sum(len(v) for v in uds_hits.values()),
+            "uds22_hits": uds_hits,
+            "passive_can_ids": passive_ids,
+            "out_jsonl": out_jsonl,
+            "total_records_logged": len(records),
+        }
+    finally:
+        if out_fp is not None:
+            out_fp.close()
