@@ -49,14 +49,38 @@ def xfer(fd: int, line: str, timeout: float = 3.0) -> str:
     return buf.decode("ascii", errors="replace").strip()
 
 
+APP_BASE = 0x08004000
+APP_MAX_SIZE = 48 * 1024  # Sectors 1..3: 0x08004000..0x0800FFFF (49,152 bytes)
+APP_LIMIT = APP_BASE + APP_MAX_SIZE
+
+
+def validate_app_image(raw: bytes) -> bytes:
+    """Validate application image size and Cortex-M4 vector table BEFORE erasing device Flash."""
+    if len(raw) < 8:
+        raise ValueError(f"Application image too small ({len(raw)} bytes; need at least 8-byte vector table)")
+    pad = (-len(raw)) % 4
+    data = raw + b"\xff" * pad
+    if len(data) > APP_MAX_SIZE:
+        raise ValueError(
+            f"Application image too large ({len(data)} bytes > {APP_MAX_SIZE} byte 48 KB slot); refusing to erase Flash"
+        )
+    sp, pc = struct.unpack_from("<II", data, 0)
+    if not (0x20001000 <= sp <= 0x20030000):
+        raise ValueError(f"Invalid initial SP 0x{sp:08x} (expected STM32F427 SRAM 0x20001000..0x20030000)")
+    if not (APP_BASE <= pc < APP_LIMIT and (pc & 1) == 1):
+        raise ValueError(
+            f"Invalid Reset_Handler PC 0x{pc:08x} (expected odd Thumb address in 0x{APP_BASE:08x}..0x{APP_LIMIT - 1:08x})"
+        )
+    return data
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Update Odderon 5310 firmware over USB-C.")
     ap.add_argument("bin_path", type=Path, help="App binary compiled for 0x08004000")
     args = ap.parse_args()
 
     raw = args.bin_path.read_bytes()
-    pad = (-len(raw)) % 4
-    data = raw + b"\xff" * pad
+    data = validate_app_image(raw)
     words = list(struct.unpack(f"<{len(data)//4}I", data))
     expected_crc = zlib.crc32(data) & 0xFFFFFFFF
 

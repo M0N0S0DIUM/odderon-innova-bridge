@@ -251,3 +251,143 @@ def test_render_inspection_markdown() -> None:
     assert "EVAP" in md
     assert "HEALTHY" in md
     assert "\u2014" not in md
+
+
+class _FakeSlcanClient:
+    """In-memory SLCAN pipe client for deterministic offline ISO-TP testing."""
+
+    def __init__(self, rx_batches: list[list[str]]) -> None:
+        import os
+
+        self._rfd, self.fd = os.pipe()
+        self._batches = list(rx_batches)
+        self.writes: list[str] = []
+
+    def _drain(self) -> None:
+        pass
+
+    def _collect_writes(self) -> list[str]:
+        import os, select
+
+        while select.select([self._rfd], [], [], 0.0)[0]:
+            chunk = os.read(self._rfd, 4096).decode("ascii")
+            self.writes.extend(line for line in chunk.split("\r") if line)
+        return self.writes
+
+    def read_lines(self, _timeout: float = 0.03) -> list[str]:
+        self._collect_writes()
+        if self._batches:
+            return self._batches.pop(0)
+        return []
+
+    def close(self) -> None:
+        import os
+
+        self._collect_writes()
+        os.close(self._rfd)
+        os.close(self.fd)
+
+
+def test_isotp_multiframe_tx_aborts_without_flow_control() -> None:
+    from odderon_innova_bridge.slcan_bridge import IsoTpError, _isotp_query_id
+
+    payload = bytes([0x2E, 0xF1, 0x90]) + b"1HGCY2F80RA000123"
+    client = _FakeSlcanClient([])
+    try:
+        with pytest.raises(IsoTpError, match="Flow Control"):
+            _isotp_query_id(client, 0x18DA10F1, True, payload, wait_s=0.1, allow_write=True)  # type: ignore[arg-type]
+    finally:
+        client.close()
+    # Must ONLY transmit the First Frame; zero Consecutive Frames without CTS FC!
+    assert len(client.writes) == 1
+    assert client.writes[0].startswith("T18DA10F1810142EF190")
+
+
+def test_isotp_multiframe_tx_aborts_on_fc_overflow() -> None:
+    from odderon_innova_bridge.slcan_bridge import IsoTpError, _isotp_query_id
+
+    payload = bytes([0x2E, 0xF1, 0x90]) + b"1HGCY2F80RA000123"
+    client = _FakeSlcanClient([["T18DAF11083200005555555555"]])
+    try:
+        with pytest.raises(IsoTpError, match="Overflow"):
+            _isotp_query_id(client, 0x18DA10F1, True, payload, wait_s=0.1, allow_write=True)  # type: ignore[arg-type]
+    finally:
+        client.close()
+    assert len(client.writes) == 1
+
+
+def test_isotp_multiframe_tx_respects_flow_control_and_block_size() -> None:
+    from odderon_innova_bridge.slcan_bridge import _isotp_query_id
+
+    payload = bytes([0x2E, 0xF1, 0x90]) + b"1HGCY2F80RA000123"
+    # FC #1 (BS=1, ST=0) allows CF1; FC #2 (BS=1, ST=0) allows CF2; then positive reply 0x6E F1 90
+    client = _FakeSlcanClient(
+        [
+            ["T18DAF11083001005555555555"],
+            ["T18DAF11083001005555555555"],
+            ["T18DAF1108036EF19055555555"],
+        ]
+    )
+    try:
+        resps = _isotp_query_id(client, 0x18DA10F1, True, payload, wait_s=0.1, allow_write=True)  # type: ignore[arg-type]
+    finally:
+        client.close()
+    assert len(client.writes) == 3
+    assert client.writes[1].startswith("T18DA10F1821")
+    assert client.writes[2].startswith("T18DA10F1822")
+    assert resps == {"0x18daf110": bytes([0x6E, 0xF1, 0x90])}
+
+
+def test_isotp_multiframe_rx_rejects_truncated_response() -> None:
+    from odderon_innova_bridge.slcan_bridge import IsoTpError, _isotp_query, _isotp_query_id
+
+    # ECU advertises 20-byte VIN response (0x10 0x14) with 6 bytes in FF, then stops
+    ff = "T18DAF11081014490201314847"
+    for fn in (
+        lambda c: _isotp_query(c, bytes([0x09, 0x02]), extended_29bit=True, wait_s=0.05),
+        lambda c: _isotp_query_id(c, 0x18DB33F1, True, bytes([0x09, 0x02]), wait_s=0.05),
+    ):
+        client = _FakeSlcanClient([[ff]])
+        try:
+            with pytest.raises(IsoTpError, match="Incomplete ISO-TP"):
+                fn(client)  # type: ignore[arg-type]
+        finally:
+            client.close()
+
+
+def test_isotp_multiframe_rx_rejects_sequence_mismatch() -> None:
+    from odderon_innova_bridge.slcan_bridge import IsoTpError, _isotp_query_id
+
+    ff = "T18DAF11081014490201314847"
+    bad_cf = "T18DAF11082243593246383052"  # SN=2 instead of expected SN=1
+    client = _FakeSlcanClient([[ff], [bad_cf]])
+    try:
+        with pytest.raises(IsoTpError, match="sequence mismatch"):
+            _isotp_query_id(client, 0x18DB33F1, True, bytes([0x09, 0x02]), wait_s=0.05)  # type: ignore[arg-type]
+    finally:
+        client.close()
+
+
+def test_usb_boot_flash_validates_size_and_vectors_before_erase() -> None:
+    import importlib.util
+    import struct
+
+    mod_path = Path(__file__).resolve().parents[1] / "tools" / "usb_boot_flash.py"
+    spec = importlib.util.spec_from_file_location("usb_boot_flash", mod_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    valid_hdr = struct.pack("<II", 0x2002FF00, 0x08004051)
+    assert len(mod.validate_app_image(valid_hdr + b"\x00" * 100)) == 108
+
+    with pytest.raises(ValueError, match="too small"):
+        mod.validate_app_image(b"\x00\x01")
+    with pytest.raises(ValueError, match="too large"):
+        mod.validate_app_image(valid_hdr + b"\x00" * (48 * 1024))
+    with pytest.raises(ValueError, match="initial SP"):
+        mod.validate_app_image(struct.pack("<II", 0x00000000, 0x08004051))
+    with pytest.raises(ValueError, match="Reset_Handler"):
+        mod.validate_app_image(struct.pack("<II", 0x2002FF00, 0x08004050))  # Missing Thumb bit
+    with pytest.raises(ValueError, match="Reset_Handler"):
+        mod.validate_app_image(struct.pack("<II", 0x2002FF00, 0x08010001))  # Past 48 KB slot

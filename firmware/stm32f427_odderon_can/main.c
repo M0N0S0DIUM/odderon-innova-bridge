@@ -134,6 +134,7 @@ static int      g_elm_headers = 0;
 static int      g_elm_spaces = 1;
 static int      g_proto_locked = 0;
 static uint32_t g_last_wireless_ms = 0;
+static uint32_t g_last_park_probe_ms = 0;
 static uint32_t g_elm_tx_id = 0;       /* 0 = default functional broadcast, else ATSH override */
 static int      g_elm_tx_ext = 0;
 
@@ -143,8 +144,12 @@ static void set_svc_status(const char *msg) {
     g_svc.status_msg[i] = '\0';
 }
 
+/* Fail-closed parked check: requires fresh (<= 3 s) live 0 km/h OBD speed evidence. */
 static int is_vehicle_parked(void) {
-    return !(g_obd.has_speed && g_obd.speed_kph > 0);
+    if (!g_obd.has_speed) return 0;
+    if (g_obd.speed_kph > 0U) return 0;
+    if ((g_ms - g_obd.last_speed_ms) > 3000U) return 0;
+    return 1;
 }
 
 static int is_pro_write_active(void) {
@@ -321,36 +326,51 @@ static int can1_open(int mode, uint32_t bitrate) {
     return 1;
 }
 
+static int is_std_diag_can_id(uint32_t id, int ext) {
+    return (!ext && id >= 0x700UL && id <= 0x7FFUL) ||
+           (ext && (id == 0x18DB33F1UL || (id & 0xFFFF00FFUL) == 0x18DA00F1UL));
+}
+
+static int is_allowed_readonly_payload(const uint8_t *req, uint8_t req_len) {
+    if (req_len < 1U || req_len > 7U) return 0;
+    uint8_t svc = req[0];
+    if (svc == 0x01 || svc == 0x02 || svc == 0x03 || svc == 0x06 || svc == 0x07 || svc == 0x09 || svc == 0x0A) {
+        return 1;
+    }
+    /* Strictly read-only ISO 14229 UDS 0x19 (ReadDTCInformation: subfunc 0x01/0x02/0x0A) */
+    if (svc == 0x19 && req_len >= 2U && (req[1] == 0x01 || req[1] == 0x02 || req[1] == 0x0A)) {
+        return 1;
+    }
+    /* Strictly read-only ISO 14229 UDS 0x22 (ReadDataByIdentifier: 2-byte DID) */
+    if (svc == 0x22 && req_len >= 3U) {
+        return 1;
+    }
+    return 0;
+}
+
+static int is_allowed_pro_payload(const uint8_t *req, uint8_t req_len) {
+    if (req_len < 1U || req_len > 7U) return 0;
+    uint8_t svc = req[0];
+    return (svc == 0x04 || svc == 0x10 || svc == 0x11 || svc == 0x14
+         || svc == 0x2E || svc == 0x2F || svc == 0x31 || svc == 0x3E);
+}
+
 static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
     if (g_can_open != 2) return 0;
     if (dlc > 8) return 0;
 
-    /* Timed hardware-unlocked Pro Write Mode (parked-only interlock enforced) */
+    /* Timed hardware-unlocked Pro Write Mode (fail-closed parked-only interlock enforced) */
     if (is_pro_write_active()) return 1;
 
     if (dlc < 2) return 0;
+    if (!is_std_diag_can_id(id, ext)) return 0;
 
-    /* Standard read-only OBD-II Modes 01/03/07/09/0A & UDS 0x19/0x22 on diagnostic IDs */
-    uint8_t pci_len = d[0], svc = d[1];
-    int is_std_diag_id = (!ext && id >= 0x700UL && id <= 0x7FFUL) ||
-                         (ext && (id == 0x18DB33F1UL || (id & 0xFFFF00FFUL) == 0x18DA00F1UL));
-    if (is_std_diag_id && pci_len >= 1 && pci_len <= 7) {
-        if (svc == 0x01 || svc == 0x02 || svc == 0x03 || svc == 0x06 || svc == 0x07 || svc == 0x09 || svc == 0x0A) {
-            return 1;
-        }
-        /* Strictly read-only ISO 14229 UDS 0x19 (ReadDTCInformation: subfunc 0x01/0x02/0x0A) */
-        if (svc == 0x19 && dlc >= 3 && (d[2] == 0x01 || d[2] == 0x02 || d[2] == 0x0A)) {
-            return 1;
-        }
-        /* Strictly read-only ISO 14229 UDS 0x22 (ReadDataByIdentifier) */
-        if (svc == 0x22 && dlc >= 4 && pci_len >= 3) {
-            return 1;
-        }
-        return 0;
-    }
     /* ISO-TP Flow Control (0x30) to standard 11-bit or 29-bit physical diagnostic ECUs */
-    if (d[0] == 0x30 && is_std_diag_id) return 1;
-    return 0;
+    if (d[0] == 0x30) return 1;
+
+    uint8_t pci_len = d[0];
+    if (pci_len < 1U || pci_len > 7U || (uint8_t)(1U + pci_len) > dlc) return 0;
+    return is_allowed_readonly_payload(&d[1], pci_len);
 }
 
 static int can1_tx_raw(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
@@ -501,7 +521,7 @@ static void snoop_obd_mode01(uint32_t id, int ext, uint8_t dlc, const uint8_t *d
             g_obd.has_readiness = 1;
         }
     } else if (pid == 0x0D) {
-        g_obd.speed_kph = d[3]; g_obd.has_speed = 1;
+        g_obd.speed_kph = d[3]; g_obd.has_speed = 1; g_obd.last_speed_ms = g_ms;
         uint8_t mph = (uint8_t)(((uint32_t)d[3] * 621U + 500U) / 1000U);
         if (mph > g_perf.peak_mph) g_perf.peak_mph = mph;
         /* 0-30 / 0-60 MPH Auto-Arming Launch Timer */
@@ -584,9 +604,10 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
                              obd_resp_t *out, int max_out, uint32_t wait_ms) {
     if (req_len < 1 || req_len > 7) return 0;
     uint8_t svc = req_bytes[0];
-    int is_ro_svc = (svc == 0x01 || svc == 0x02 || svc == 0x03 || svc == 0x06 || svc == 0x07 || svc == 0x09 || svc == 0x0A || svc == 0x19 || svc == 0x22);
-    int is_pro_svc = (svc == 0x04 || svc == 0x10 || svc == 0x11 || svc == 0x14 || svc == 0x2E || svc == 0x2F || svc == 0x31 || svc == 0x3E);
-    if (!is_ro_svc && !(is_pro_svc && is_pro_write_active())) return 0;
+    int ro_ok = is_std_diag_can_id(tx_id, ext29) && is_allowed_readonly_payload(req_bytes, req_len);
+    int pro_ok = is_pro_write_active()
+              && (is_allowed_readonly_payload(req_bytes, req_len) || is_allowed_pro_payload(req_bytes, req_len));
+    if (!ro_ok && !pro_ok) return 0;
 
     uint8_t frame[8] = { req_len, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 };
     for (uint8_t i = 0; i < req_len; i++) frame[1 + i] = req_bytes[i];
@@ -645,6 +666,7 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
                     g_tx_frames++;
                 }
                 uint32_t ct0 = g_ms;
+                uint8_t exp_sn = 1U;
                 while (copied < total && (g_ms - ct0) < 120U) {
                     usb_cdc_poll();
                     if (!(CAN1_RF0R & 3UL)) continue;
@@ -659,13 +681,15 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
                         (uint8_t)(crdh & 0xFF), (uint8_t)((crdh >> 8) & 0xFF),
                         (uint8_t)((crdh >> 16) & 0xFF), (uint8_t)((crdh >> 24) & 0xFF)
                     };
-                    if (cid == rid && (cd[0] >> 4) == 2U) {
+                    if (cid == rid && (cd[0] >> 4) == 2U && (cd[0] & 0x0FU) == exp_sn) {
+                        exp_sn = (uint8_t)((exp_sn + 1U) & 0x0FU);
                         for (uint8_t i = 1; i < 8 && copied < total; i++) {
                             out[n_out].payload[copied++] = cd[i];
                         }
                     }
                 }
-                n_out++;
+                /* Only accept complete ISO-TP reassemblies; discard truncated fragments */
+                if (copied >= total) n_out++;
             }
         }
     }
@@ -792,11 +816,33 @@ static void run_readonly_dtc_scan(void) {
     else buzzer_back();
 }
 
+/* Actively probe live Mode 01 PID 0D (Vehicle Speed) when parked evidence is missing/stale. */
+static int verify_parked_live(void) {
+    if (is_vehicle_parked()) return 1;
+    int prev_open = g_can_open;
+    if (!g_can_open && ((GPIOA->IDR >> 11) & 1U)) {
+        uint32_t br = g_can_mscan ? 125000U : ((g_proto_idx >= 2) ? 250000U : 500000U);
+        can1_open(4, br);
+    }
+    if (g_can_open == 2) {
+        int ext29 = ((g_proto_idx & 1U) == 0U);
+        obd_resp_t resps[2];
+        uint8_t spd_req[2] = { 0x01, 0x0D };
+        int n = obd_query_sync(spd_req, 2, ext29, resps, 2, 95);
+        if (n == 0) {
+            n = obd_query_sync(spd_req, 2, ext29 ^ 1, resps, 2, 95);
+            if (n > 0) g_proto_idx = (uint8_t)((g_proto_idx & 2U) | ((ext29 ^ 1) ? 0U : 1U));
+        }
+    }
+    if (!prev_open && !g_auto_obd) can1_close();
+    return is_vehicle_parked();
+}
+
 /* ---- Two-Step Hardware-Confirmed Safe DTC Clear (ONLY callable via physical ERASE + ENTER) ---- */
 static void execute_confirmed_dtc_clear(void) {
     g_dtcs.confirm_erase = 0;
-    if (!is_vehicle_parked()) {
-        set_svc_status("DENIED: VEHICLE MUST BE PARKED");
+    if (!verify_parked_live()) {
+        set_svc_status("DENIED: NEED LIVE 0 KPH (IGN ON)");
         buzzer_alert();
         return;
     }
@@ -914,9 +960,9 @@ static void execute_service_action(int action) {
         return;
     }
 
-    /* Actions 1, 2, 4 require vehicle to be parked (speed == 0) */
-    if (!is_vehicle_parked()) {
-        set_svc_status("DENIED: VEHICLE MUST BE PARKED!");
+    /* Actions 1, 2, 4 require fresh live 0 km/h speed evidence (fail-closed parked guard) */
+    if (!(action == 4 && g_svc.pro_unlocked) && !verify_parked_live()) {
+        set_svc_status("DENIED: NEED LIVE 0 KPH (IGN ON)");
         buzzer_alert();
         return;
     }
@@ -1008,8 +1054,8 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
     if (cmd[0] == '?') {
         /* Compact JSON status snapshot over Wi-Fi/BLE */
         const char *hdr = is_pro_write_active()
-            ? "{\"fw\":\"odderon-5310-0.9\",\"ro\":false,\"rx\":"
-            : "{\"fw\":\"odderon-5310-0.9\",\"ro\":true,\"rx\":";
+            ? "{\"fw\":\"odderon-5310-1.0\",\"ro\":false,\"rx\":"
+            : "{\"fw\":\"odderon-5310-1.0\",\"ro\":true,\"rx\":";
         while (*hdr && rp < 120) reply[rp++] = *hdr++;
         char nbuf[12]; int n = 0; uint32_t v = g_rx_frames;
         if (v == 0) nbuf[n++] = '0';
@@ -1037,7 +1083,7 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         } else if (cmd[2] == 'H') {
             g_elm_headers = (cmd[3] == '1');
         } else if (cmd[2] == 'S' && cmd[3] == 'H') {
-            /* ATSH xxx (11-bit) or ATSH xxxxxxxx (29-bit) custom physical ECU header */
+            /* ATSH xxx (11-bit) or ATSH xxxxxxxx (29-bit): enforce same diagnostic-ID whitelist as USB */
             int hlen = len - 4;
             if (hlen == 3 || hlen == 8) {
                 uint32_t hid = 0; int ok = 1;
@@ -1046,8 +1092,14 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
                     if (nib < 0) { ok = 0; break; }
                     hid = (hid << 4) | (uint32_t)nib;
                 }
-                if (ok) { g_elm_tx_id = hid; g_elm_tx_ext = (hlen == 8); }
-                else body = "?";
+                int is_ext = (hlen == 8);
+                if (ok && (is_std_diag_can_id(hid, is_ext) || is_pro_write_active())) {
+                    g_elm_tx_id = hid; g_elm_tx_ext = is_ext;
+                } else {
+                    g_tx_blocked++;
+                    g_blocked_flash_ms = g_ms;
+                    body = "?";
+                }
             } else {
                 g_elm_tx_id = 0;
             }
@@ -1093,13 +1145,11 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         req[rlen++] = (uint8_t)((hi << 4) | lo);
     }
 
-    /* Safety filter: READ-ONLY by default; write/control UDS allowed ONLY when physically unlocked */
-    int is_ro_req = (rlen > 0) && (req[0] == 0x01 || req[0] == 0x02 || req[0] == 0x03 || req[0] == 0x06
-                                   || req[0] == 0x07 || req[0] == 0x09 || req[0] == 0x0A || req[0] == 0x19 || req[0] == 0x22);
-    int is_pro_req = (rlen > 0) && (req[0] == 0x04 || req[0] == 0x10 || req[0] == 0x11
-                                    || req[0] == 0x14 || req[0] == 0x2E || req[0] == 0x2F
-                                    || req[0] == 0x31 || req[0] == 0x3E);
-    if (!is_ro_req && !(is_pro_req && is_pro_write_active())) {
+    /* Unified safety filter matching USB SLCAN exactly: diagnostic IDs + strict read-only UDS */
+    int hdr_ok = (g_elm_tx_id == 0U) || is_std_diag_can_id(g_elm_tx_id, g_elm_tx_ext);
+    int is_ro_req = hdr_ok && is_allowed_readonly_payload(req, rlen);
+    int is_pro_req = is_pro_write_active() && is_allowed_pro_payload(req, rlen);
+    if (!is_ro_req && !is_pro_req) {
         g_tx_blocked++;
         g_blocked_flash_ms = g_ms;
         esp32_send_reply(chan, link, "?\r\r>", 4);
@@ -1690,16 +1740,23 @@ int main(void) {
             g_nav.bb_confirm_clear = 0;
         }
 
-        /* Auto-relock Pro Write mode on 5-min expiry OR if vehicle starts moving */
+        /* Auto-relock Pro Write mode on 5-min expiry OR if fresh 0 km/h speed evidence expires/moves */
         if (g_svc.pro_unlocked) {
+            /* Keep live 0 km/h speed evidence fresh while CAN is open in Pro Write mode */
+            if (g_can_open == 2 && (g_ms - g_obd.last_speed_ms) >= 1500U && (g_ms - g_last_park_probe_ms) >= 1000U) {
+                g_last_park_probe_ms = g_ms;
+                uint8_t sreq[8] = { 0x02, 0x01, 0x0D, 0x55, 0x55, 0x55, 0x55, 0x55 };
+                int ext29 = ((g_proto_idx & 1U) == 0U);
+                if (can1_tx_raw(ext29 ? 0x18DB33F1UL : 0x7DFUL, ext29, 8, sreq)) g_tx_frames++;
+            }
             if (!is_vehicle_parked()) {
                 g_svc.pro_unlocked = 0;
-                set_svc_status("AUTO-LOCKED: VEHICLE MOVING!");
+                set_svc_status("AUTO-LOCKED: SPEED STALE/MOVING");
                 buzzer_alert();
             } else if ((int32_t)(g_svc.pro_expire_ms - g_ms) <= 0) {
                 g_svc.pro_unlocked = 0;
                 set_svc_status("PRO WRITE AUTO-LOCKED (5 MIN)");
-                buzzer_click();
+                buzzer_back();
             }
         }
 

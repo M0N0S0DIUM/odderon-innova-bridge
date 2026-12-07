@@ -92,6 +92,7 @@ typedef struct {
     uint8_t  im_c;
     uint8_t  im_d;
     uint32_t last_obd_ms;
+    uint32_t last_speed_ms;
 } obd_live_t;
 
 typedef struct {

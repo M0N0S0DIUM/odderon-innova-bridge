@@ -70,7 +70,7 @@
 
 - **Always Boots `READ-ONLY`:** Power-cycling or unplugging always returns the 5310 to strict read-only mode (`READ-ONLY` green header badge).
 - **No Remote Unlock:** Write/control commands over USB-C, Wi-Fi, or BLE are physically blocked until you manually unlock `PRO WRITE MODE` on the 5310's front buttons.
-- **Parked-Only Guard:** Write/reset actions are denied if speed > `0 km/h`, and `PRO WRITE` **immediately auto-locks** if the vehicle starts moving.
+- **Fail-Closed Parked Guard:** Write/reset actions require fresh (<= 3 s) live `0 km/h` OBD speed evidence from the vehicle (missing or stale speed fails closed), and `PRO WRITE` **immediately auto-locks** if the vehicle starts moving or speed evidence goes stale.
 - **5-Minute Auto-Lock & Instant Panic Lock:** `PRO WRITE` automatically locks after 5 minutes, or press the top-left red **`ERASE`** button at any moment to lock immediately.
 
 ---
@@ -98,9 +98,10 @@ innova-bridge can-report --out report.md   # Full customer-ready Markdown diagno
 innova-bridge dtc-lookup P0420 P1456 P0A7F # Offline SAE + Honda/Acura DTC lookup
 
 # Standalone 896 KB Bank-2 Black-Box Recorder & Stealth Backlight Control
-innova-bridge can-blackbox status
-innova-bridge can-blackbox dump --out drive.jsonl
-innova-bridge can-blackbox clear
+innova-bridge can-blackbox
+innova-bridge can-blackbox --dump
+innova-bridge can-blackbox --export drive.jsonl
+innova-bridge can-blackbox --clear
 innova-bridge can-backlight off|on
 
 # Passive hardware Listen-Only CAN sniffing & Linux SocketCAN
@@ -123,4 +124,4 @@ innova-bridge can-view cluster|graph|dtcs|readiness|monitor|wireless|blackbox|se
   ```bash
   cd ~/Projects/odderon-innova-bridge/firmware/stm32f427_odderon_can && make flash
   ```
-- **Unbrickable Hardware Recovery:** Hold **any front button** (`ENTER`, `UP`, `DOWN`, `ERASE`, `FF/DTC`, or `LINK`) while plugging in USB-C. The immutable Sector-0 bootloader (`0x08000000`) opens `/dev/ttyACM0` directly ready for `make flash`.
+- **Hardware Button-Hold Recovery:** Hold **any front button** (`ENTER`, `UP`, `DOWN`, `ERASE`, `FF/DTC`, or `LINK`) while plugging in USB-C. The Sector-0 bootloader (`0x08000000`) opens `/dev/ttyACM0` directly ready for `make flash`. *(Note: `usb_boot_flash.py` validates the 48 KB image limit and vector table before erasing Flash and verifies full CRC32 before booting; cold boot checks app vector bounds rather than a persisted image CRC, so use button-hold recovery if a flash is ever interrupted mid-write.)*

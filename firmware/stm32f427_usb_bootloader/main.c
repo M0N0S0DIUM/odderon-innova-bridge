@@ -1,4 +1,7 @@
-/* Unbrickable Sector-0 (16 KB) USB-C CDC Bootloader for Innova 5310 (STM32F427ZIT6).
+/* Sector-0 (16 KB) USB-C CDC Recovery Bootloader for Innova 5310 (STM32F427ZIT6).
+ * Note: Cold boot checks app vector table bounds (not a persisted image CRC);
+ * host flasher verifies full CRC32 before issuing 'G', and holding PF1..PF6 at
+ * plug-in forces recovery mode after any interrupted flash.
  *
  * Lives permanently in Flash Sector 0 (0x08000000..0x08003FFF).
  * Updates main application in Sectors 1..3 (0x08004000..0x0800FFFF, 48 KB) purely over USB-C!

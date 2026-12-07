@@ -22,6 +22,10 @@ PRIMARY_ECU_IDS = ("0x18daf110", "0x7e8")
 DEFAULT_STREAM_PIDS = (0x0D, 0x5B, 0x0C, 0x2F, 0x05, 0x42, 0x11)
 
 
+class IsoTpError(RuntimeError):
+    """Raised on ISO 15765-2 Flow Control failure, sequence mismatch, or truncated multi-frame reply."""
+
+
 @dataclass(frozen=True)
 class CanFrame:
     can_id: int
@@ -448,7 +452,7 @@ def _isotp_query(
     os.write(client.fd, (req_slcan + "\r").encode("ascii"))
 
     reassembled: dict[str, bytes] = {}
-    pending: dict[int, tuple[int, bytearray, bool]] = {}
+    pending: dict[int, tuple[int, bytearray, bool, int]] = {}
     t0 = time.monotonic()
     while time.monotonic() - t0 < wait_s:
         lines = client.read_lines(0.05)
@@ -460,23 +464,37 @@ def _isotp_query(
             ecu_key = f"0x{fr.can_id:08x}" if fr.extended else f"0x{fr.can_id:03x}"
             if ptype == 0 and fr.data[1] == exp_pos:
                 flen = fr.data[0] & 0x0F
+                if flen == 0 or 1 + flen > len(fr.data):
+                    raise IsoTpError(f"Malformed ISO-TP single frame from {ecu_key}: len={flen}, dlc={len(fr.data)}")
                 reassembled[ecu_key] = bytes(fr.data[1 : 1 + flen])
             elif ptype == 1 and len(fr.data) >= 3 and fr.data[2] == exp_pos:
                 total = ((fr.data[0] & 0x0F) << 8) | fr.data[1]
+                if total < 8:
+                    raise IsoTpError(f"Malformed ISO-TP first frame from {ecu_key}: total={total}")
                 buf = bytearray(fr.data[2:8])
-                pending[fr.can_id] = (total, buf, fr.extended)
+                pending[fr.can_id] = (total, buf, fr.extended, 1)
                 fc = _isotp_fc_slcan(fr.can_id, fr.extended)
                 if fc:
                     os.write(client.fd, (fc + "\r").encode("ascii"))
             elif ptype == 2 and fr.can_id in pending:
-                total, buf, _ext = pending[fr.can_id]
+                total, buf, ext, exp_sn = pending[fr.can_id]
+                got_sn = fr.data[0] & 0x0F
+                if got_sn != exp_sn:
+                    raise IsoTpError(
+                        f"ISO-TP sequence mismatch from {ecu_key}: expected SN {exp_sn}, got {got_sn}"
+                    )
                 buf.extend(fr.data[1:8])
                 if len(buf) >= total:
                     reassembled[ecu_key] = bytes(buf[:total])
                     del pending[fr.can_id]
-    for cid, (total, buf, ext) in pending.items():
-        ecu_key = f"0x{cid:08x}" if ext else f"0x{cid:03x}"
-        reassembled[ecu_key] = bytes(buf[:total])
+                else:
+                    pending[fr.can_id] = (total, buf, ext, (exp_sn + 1) & 0x0F)
+    if pending:
+        details = ", ".join(
+            f"{(f'0x{cid:08x}' if ext else f'0x{cid:03x}')} ({len(buf)}/{total}B)"
+            for cid, (total, buf, ext, _sn) in pending.items()
+        )
+        raise IsoTpError(f"Incomplete ISO-TP multi-frame response: {details}")
     return reassembled
 
 
@@ -688,6 +706,41 @@ def _encode_isotp_tx_frames(tx_id: int, extended_29bit: bool, payload: bytes) ->
     return frames
 
 
+def _wait_isotp_fc(client: OdderonSlcanClient, timeout_s: float = 0.25) -> tuple[int, float]:
+    """Wait for ISO 15765-2 Flow Control (0x30 CTS / 0x31 WAIT / 0x32 OVFLW).
+
+    Returns (block_size, st_min_s) on CTS, or raises IsoTpError on overflow/wait-limit/timeout.
+    """
+    waits_seen = 0
+    fc_t0 = time.monotonic()
+    while time.monotonic() - fc_t0 < timeout_s:
+        for line in client.read_lines(0.03):
+            fr = parse_slcan_frame(line)
+            if fr is None or len(fr.data) < 3 or (fr.data[0] >> 4) != 0x3:
+                continue
+            fs = fr.data[0] & 0x0F
+            bs = fr.data[1]
+            st_raw = fr.data[2]
+            if fs == 0x0:
+                if st_raw <= 0x7F:
+                    st_min_s = min(0.127, max(0.001, st_raw / 1000.0))
+                elif 0xF1 <= st_raw <= 0xF9:
+                    st_min_s = 0.001
+                else:
+                    st_min_s = 0.005
+                return bs, st_min_s
+            if fs == 0x1:
+                waits_seen += 1
+                if waits_seen > 3:
+                    raise IsoTpError("ISO-TP Flow Control WAIT (0x31) limit exceeded")
+                fc_t0 = time.monotonic()
+                continue
+            if fs == 0x2:
+                raise IsoTpError("ISO-TP Flow Control Overflow (0x32) from ECU")
+            raise IsoTpError(f"Invalid ISO-TP Flow Control status 0x3{fs:X} from ECU")
+    raise IsoTpError("ISO-TP timeout waiting for Flow Control (0x30) from ECU")
+
+
 def _isotp_query_id(
     client: OdderonSlcanClient,
     tx_id: int,
@@ -711,24 +764,22 @@ def _isotp_query_id(
     client._drain()
     os.write(client.fd, (tx_frames[0] + "\r").encode("ascii"))
 
-    # If multi-frame TX, wait briefly for ECU ISO-TP Flow Control (0x30) then stream CFs
+    # Multi-frame TX requires explicit ECU ISO-TP Flow Control (0x30 CTS) before sending CFs
     if len(tx_frames) > 1:
-        fc_t0 = time.monotonic()
-        got_fc = False
-        st_min_s = 0.005
-        while time.monotonic() - fc_t0 < 0.25 and not got_fc:
-            for line in client.read_lines(0.03):
-                fr = parse_slcan_frame(line)
-                if fr is not None and len(fr.data) >= 3 and (fr.data[0] >> 4) == 0x3:
-                    got_fc = True
-                    st_min_s = min(0.05, max(0.002, fr.data[2] / 1000.0)) if fr.data[2] <= 0x7F else 0.005
-                    break
-        for cf in tx_frames[1:]:
+        bs, st_min_s = _wait_isotp_fc(client, timeout_s=0.25)
+        sent_in_block = 0
+        for idx, cf in enumerate(tx_frames[1:]):
             os.write(client.fd, (cf + "\r").encode("ascii"))
-            time.sleep(st_min_s)
+            sent_in_block += 1
+            if idx + 1 < len(tx_frames) - 1:
+                if bs > 0 and sent_in_block >= bs:
+                    bs, st_min_s = _wait_isotp_fc(client, timeout_s=0.25)
+                    sent_in_block = 0
+                else:
+                    time.sleep(st_min_s)
 
     reassembled: dict[str, bytes] = {}
-    pending: dict[int, tuple[int, bytearray, bool]] = {}
+    pending: dict[int, tuple[int, bytearray, bool, int]] = {}
     t0 = time.monotonic()
     while time.monotonic() - t0 < wait_s:
         lines = client.read_lines(0.03)
@@ -742,23 +793,37 @@ def _isotp_query_id(
                 fr.data[1] == exp_pos or (fr.data[1] == 0x7F and len(fr.data) >= 4 and fr.data[2] == svc)
             ):
                 flen = fr.data[0] & 0x0F
+                if flen == 0 or 1 + flen > len(fr.data):
+                    raise IsoTpError(f"Malformed ISO-TP single frame from {ecu_key}: len={flen}, dlc={len(fr.data)}")
                 reassembled[ecu_key] = bytes(fr.data[1 : 1 + flen])
             elif ptype == 1 and len(fr.data) >= 3 and fr.data[2] == exp_pos:
                 total = ((fr.data[0] & 0x0F) << 8) | fr.data[1]
+                if total < 8:
+                    raise IsoTpError(f"Malformed ISO-TP first frame from {ecu_key}: total={total}")
                 buf = bytearray(fr.data[2:8])
-                pending[fr.can_id] = (total, buf, fr.extended)
+                pending[fr.can_id] = (total, buf, fr.extended, 1)
                 fc = _isotp_fc_slcan(fr.can_id, fr.extended)
                 if fc:
                     os.write(client.fd, (fc + "\r").encode("ascii"))
             elif ptype == 2 and fr.can_id in pending:
-                total, buf, _ext = pending[fr.can_id]
+                total, buf, ext, exp_sn = pending[fr.can_id]
+                got_sn = fr.data[0] & 0x0F
+                if got_sn != exp_sn:
+                    raise IsoTpError(
+                        f"ISO-TP sequence mismatch from {ecu_key}: expected SN {exp_sn}, got {got_sn}"
+                    )
                 buf.extend(fr.data[1:8])
                 if len(buf) >= total:
                     reassembled[ecu_key] = bytes(buf[:total])
                     del pending[fr.can_id]
-    for cid, (total, buf, ext) in pending.items():
-        ecu_key = f"0x{cid:08x}" if ext else f"0x{cid:03x}"
-        reassembled[ecu_key] = bytes(buf[:total])
+                else:
+                    pending[fr.can_id] = (total, buf, ext, (exp_sn + 1) & 0x0F)
+    if pending:
+        details = ", ".join(
+            f"{(f'0x{cid:08x}' if ext else f'0x{cid:03x}')} ({len(buf)}/{total}B)"
+            for cid, (total, buf, ext, _sn) in pending.items()
+        )
+        raise IsoTpError(f"Incomplete ISO-TP multi-frame response: {details}")
     return reassembled
 
 

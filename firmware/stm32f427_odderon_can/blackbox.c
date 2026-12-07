@@ -73,13 +73,19 @@ static int bb_program_word(uint32_t addr, uint32_t word) {
     return (err == 0U) && (*(volatile uint32_t *)addr == word);
 }
 
+static int bb_slot_is_erased(uint32_t addr) {
+    const volatile uint32_t *w = (const volatile uint32_t *)addr;
+    return (w[0] == 0xFFFFFFFFUL && w[1] == 0xFFFFFFFFUL
+         && w[2] == 0xFFFFFFFFUL && w[3] == 0xFFFFFFFFUL);
+}
+
 void bb_init(void) {
     g_bb_count = 0;
     g_bb_write_addr = BB_START_ADDR;
     int found_erased = 0;
     for (uint32_t addr = BB_START_ADDR; addr < BB_END_ADDR; addr += BB_REC_SIZE) {
         uint32_t w0 = *(volatile uint32_t *)addr;
-        if (w0 == 0xFFFFFFFFUL) {
+        if (bb_slot_is_erased(addr)) {
             if (!found_erased) {
                 g_bb_write_addr = addr;
                 found_erased = 1;
@@ -96,11 +102,11 @@ int bb_append(const bb_rec_t *rec) {
         g_bb_write_addr = BB_START_ADDR;
     }
 
-    /* If we are at a sector boundary (or target slot isn't erased), erase that Bank 2 sector */
-    if (*(volatile uint32_t *)g_bb_write_addr != 0xFFFFFFFFUL) {
+    /* Require ALL 4 words erased before writing; otherwise erase target Bank-2 sector */
+    if (!bb_slot_is_erased(g_bb_write_addr)) {
         uint32_t sec_idx = (g_bb_write_addr - BB_START_ADDR) / BB_SECTOR_SIZE;
         uint32_t sec_base = BB_START_ADDR + sec_idx * BB_SECTOR_SIZE;
-        /* Count records being reclaimed from this sector */
+        /* Count valid records being reclaimed from this sector */
         uint32_t reclaimed = 0;
         for (uint32_t a = sec_base; a < sec_base + BB_SECTOR_SIZE; a += BB_REC_SIZE) {
             if ((*(volatile uint32_t *)a & 0xFFU) == BB_MAGIC) reclaimed++;
@@ -111,9 +117,11 @@ int bb_append(const bb_rec_t *rec) {
         g_bb_write_addr = sec_base;
     }
 
+    /* Atomic commit: write payload words 3, 2, 1 first, then commit word 0 (magic=0x5D) LAST!
+     * A power cut before word 0 leaves w0=0xFFFFFFFF so reboot scanning never accepts a torn record. */
     const uint32_t *words = (const uint32_t *)rec;
-    for (uint32_t i = 0; i < 4U; i++) {
-        if (!bb_program_word(g_bb_write_addr + i * 4U, words[i])) return 0;
+    for (int i = 3; i >= 0; i--) {
+        if (!bb_program_word(g_bb_write_addr + (uint32_t)i * 4U, words[i])) return 0;
     }
 
     g_bb_write_addr += BB_REC_SIZE;
