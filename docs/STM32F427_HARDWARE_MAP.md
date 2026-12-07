@@ -27,7 +27,14 @@ All findings below were captured directly from physical hardware (PCB silkscreen
 - **Wireless Module (`BT2`, `ESP32-WROOM-32D`):** **`USART6`** on `PG14` (TX, AF8) & `PG9` (RX, AF8) @ `115200` baud (`BRR = 0x02D9` at 84 MHz APB2).
 - **OBD-II Front-End ASIC (`U6`, `CARMD 52-1001-L`, QFN-56):**
   - All 12 active OBD-II lines from connector `P2` route via `100 Ω` series resistors + TVS diodes (`R41–R49, R69–R73, D3–D15`) directly into `U6`. There is no separate 8-pin CAN transceiver IC.
-  - **`SPI1`** is configured as **16-bit Master, Mode 0 (`CR1 = 0x0B64`, ~1.3 MHz)** on **`PB3` (SCK, AF5), `PA6` (MISO, AF5), `PA7` (MOSI, AF5)** — the control bus to `U6`.
-  - **`CAN1`** (`RCC_APB1ENR` bit 25 enabled) is present; exact `CAN1_RX`/`CAN1_TX` pin assignment (`PB8/PB9` vs `PA11/PA12`) and `U6` SPI wake-up words are captured in OBD-II mode in the vehicle.
+  - **`SPI1`** is configured as **16-bit Master, Mode 0 (`CR1 = 0x0B64`, 2.625 MHz)** on:
+    - **`PB3` (`SPI1_SCK`, AF5)** → **`TP21`**
+    - **`PA7` (`SPI1_MOSI`, AF5)** → **`TP20`**
+    - **`PA6` (`SPI1_MISO`, AF5)** → **`TP19`**
+  - **`CAN1`** (verified live in 2024 Honda Accord, `evidence/5310_car_periph_snapshot.json`):
+    - **`PA11` (`AF9`) = `CAN1_RX`**, **`PA12` (`AF9`) = `CAN1_TX`** (completely independent of USB-C `PB14/PB15`!)
+    - **`CAN1_BTR = 0x00380005`** → **`500,000 bps`** (`BRP=6, TS1=9, TS2=4, SJW=1` @ `42 MHz` APB1)
+    - Live Accord 29-bit OBD-II frames verified in hardware mailboxes with zero errors (`ESR = 0x00000000`, `TEC=0, REC=0`): `TX0 0x18DA10F1 3000000000000000`, `RX0 0x18DAF110 2600000684053f00`.
+  - **Only 9 GPIO outputs exist on the entire MCU in OBD-II mode:** `PC6=0, PD3=1, PE3=1, PF13=0, PF14=1, PG2=1, PG3=1, PG12=0, PG13=1`.
 - **External NAND (`U5`, Micron `29F2G08ABAEA` 256 MB) & LCD:** FSMC/FMC `AF12` on `PD0/1/4/5/7/11/12/14/15`, `PE7–10`, `PF0`, `PG10`.
 - **Other AF pins configured at boot:** `USART1` (`PA9/PA10` AF7), `UART4` (`PA0/PA1` AF8), `PC7` (AF2 TIM3_CH2), `PF7` (AF3 TIM11_CH1).

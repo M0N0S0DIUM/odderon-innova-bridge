@@ -1,0 +1,1448 @@
+{
+  "label": "car_obd2_linked",
+  "timestamp": "2026-12-06T20:08:26-0600",
+  "identify": [
+    "SENSE D2(PA10) PU=1 PD=1 | D4(PB5) PU=1 PD=0",
+    "TRY_NORMAL  ack=1 DPIDR=0x2ba01477 CTRL=0xf0000000 APIDR=0x24770011",
+    "DBGMCU_IDCODE (0xe0042000): ack=1 val=0x20036419",
+    "FLASH_OPTCR   (0x40023c14): ack=1 val=0x0fff55ed",
+    "FLASH_OPTCR1  (0x40023c18): ack=1 val=0x0fff0000",
+    "FLASH_SIZE_ID (0x1fff7a20): ack=4 val=0x00000000",
+    "FLASH_VEC_SP  (0x08000000): ack=4 val=0x00000000",
+    "FLASH_VEC_PC  (0x08000004): ack=4 val=0x00000000",
+    "END"
+  ],
+  "rcc": {
+    "0x40023800": "0x03038383",
+    "0x40023804": "0x07405408",
+    "0x40023808": "0x0000940a",
+    "0x4002380c": "0x00000000",
+    "0x40023810": "0x00000000",
+    "0x40023814": "0x00000000",
+    "0x40023818": "0x00000000",
+    "0x4002381c": "0x00000000",
+    "0x40023820": "0x00000000",
+    "0x40023824": "0x00000000",
+    "0x40023828": "0x00000000",
+    "0x4002382c": "0x00000000",
+    "0x40023830": "0x2050107f",
+    "0x40023834": "0x000000c0",
+    "0x40023838": "0x00000001",
+    "0x4002383c": "0x00000000",
+    "0x40023840": "0x120e000f",
+    "0x40023844": "0x00045531",
+    "apb1_enabled": [
+      "USART2",
+      "USART3",
+      "UART4",
+      "CAN1"
+    ],
+    "apb2_enabled": [
+      "USART1",
+      "USART6",
+      "SPI1"
+    ]
+  },
+  "gpio": {
+    "A": {
+      "raw": {
+        "MODER": "0xaaa8a03a",
+        "OTYPER": "0x00000000",
+        "PUPDR": "0x65440021",
+        "IDR": "0x0000de8b",
+        "ODR": "0x00000000",
+        "AFRL": "0x55000088",
+        "AFRH": "0x00099770"
+      },
+      "pins": {
+        "PA0": {
+          "mode": "AF",
+          "af": 8,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PA1": {
+          "mode": "AF",
+          "af": 8,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PA2": {
+          "mode": "ANA",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PD",
+          "idr": 0,
+          "odr": 0
+        },
+        "PA3": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PA4": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PA5": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PA6": {
+          "mode": "AF",
+          "af": 5,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PA7": {
+          "mode": "AF",
+          "af": 5,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PA8": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PA9": {
+          "mode": "AF",
+          "af": 7,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PA10": {
+          "mode": "AF",
+          "af": 7,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PA11": {
+          "mode": "AF",
+          "af": 9,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PA12": {
+          "mode": "AF",
+          "af": 9,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PA13": {
+          "mode": "AF",
+          "af": 0,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 0,
+          "odr": 0
+        },
+        "PA14": {
+          "mode": "AF",
+          "af": 0,
+          "otype": "PP",
+          "pupd": "PD",
+          "idr": 1,
+          "odr": 0
+        },
+        "PA15": {
+          "mode": "AF",
+          "af": 0,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        }
+      }
+    },
+    "B": {
+      "raw": {
+        "MODER": "0xa0000280",
+        "OTYPER": "0x00000000",
+        "PUPDR": "0x00000100",
+        "IDR": "0x00003530",
+        "ODR": "0x00000000",
+        "AFRL": "0xf0005000",
+        "AFRH": "0xcc0000ff"
+      },
+      "pins": {
+        "PB0": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PB1": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PB2": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PB3": {
+          "mode": "AF",
+          "af": 5,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PB4": {
+          "mode": "AF",
+          "af": 0,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PB5": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PB6": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PB7": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PB8": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PB9": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PB10": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PB11": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PB12": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PB13": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PB14": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PB15": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        }
+      }
+    },
+    "C": {
+      "raw": {
+        "MODER": "0x00009000",
+        "OTYPER": "0x00000000",
+        "PUPDR": "0x00000000",
+        "IDR": "0x00009ea2",
+        "ODR": "0x00000000",
+        "AFRL": "0x20000000",
+        "AFRH": "0x00000000"
+      },
+      "pins": {
+        "PC0": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PC1": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PC2": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PC3": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PC4": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PC5": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PC6": {
+          "mode": "OUT",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PC7": {
+          "mode": "AF",
+          "af": 2,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PC8": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PC9": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PC10": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PC11": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PC12": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PC13": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PC14": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PC15": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        }
+      }
+    },
+    "D": {
+      "raw": {
+        "MODER": "0xa2808a4a",
+        "OTYPER": "0x00000000",
+        "PUPDR": "0x05404040",
+        "IDR": "0x000027f8",
+        "ODR": "0x00000008",
+        "AFRL": "0xcccc00cc",
+        "AFRH": "0xcc0cc000"
+      },
+      "pins": {
+        "PD0": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PD1": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PD2": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PD3": {
+          "mode": "OUT",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 1
+        },
+        "PD4": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PD5": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PD6": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PD7": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PD8": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PD9": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PD10": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PD11": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 0,
+          "odr": 0
+        },
+        "PD12": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 0,
+          "odr": 0
+        },
+        "PD13": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PD14": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PD15": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        }
+      }
+    },
+    "E": {
+      "raw": {
+        "MODER": "0x002a8040",
+        "OTYPER": "0x00000000",
+        "PUPDR": "0x00000040",
+        "IDR": "0x0000f87f",
+        "ODR": "0x00000008",
+        "AFRL": "0xc0000000",
+        "AFRH": "0x00000ccc"
+      },
+      "pins": {
+        "PE0": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PE1": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PE2": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PE3": {
+          "mode": "OUT",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 1
+        },
+        "PE4": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PE5": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PE6": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PE7": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PE8": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PE9": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PE10": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PE11": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PE12": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PE13": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PE14": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PE15": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        }
+      }
+    },
+    "F": {
+      "raw": {
+        "MODER": "0x14008002",
+        "OTYPER": "0x00000000",
+        "PUPDR": "0x40001554",
+        "IDR": "0x0000d7fe",
+        "ODR": "0x00004000",
+        "AFRL": "0x3000000c",
+        "AFRH": "0x00000000"
+      },
+      "pins": {
+        "PF0": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PF1": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF2": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF3": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF4": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF5": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF6": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF7": {
+          "mode": "AF",
+          "af": 3,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF8": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF9": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF10": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF11": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PF12": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PF13": {
+          "mode": "OUT",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PF14": {
+          "mode": "OUT",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 1
+        },
+        "PF15": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        }
+      }
+    },
+    "G": {
+      "raw": {
+        "MODER": "0x25280050",
+        "OTYPER": "0x00000000",
+        "PUPDR": "0x18060051",
+        "IDR": "0x0000eebf",
+        "ODR": "0x0000200c",
+        "AFRL": "0x00000000",
+        "AFRH": "0x08000c80"
+      },
+      "pins": {
+        "PG0": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PG1": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PG2": {
+          "mode": "OUT",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 1
+        },
+        "PG3": {
+          "mode": "OUT",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 1
+        },
+        "PG4": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PG5": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PG6": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PG7": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PG8": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PD",
+          "idr": 0,
+          "odr": 0
+        },
+        "PG9": {
+          "mode": "AF",
+          "af": 8,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PG10": {
+          "mode": "AF",
+          "af": 12,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PG11": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        },
+        "PG12": {
+          "mode": "OUT",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PG13": {
+          "mode": "OUT",
+          "af": null,
+          "otype": "PP",
+          "pupd": "PD",
+          "idr": 1,
+          "odr": 1
+        },
+        "PG14": {
+          "mode": "AF",
+          "af": 8,
+          "otype": "PP",
+          "pupd": "PU",
+          "idr": 1,
+          "odr": 0
+        },
+        "PG15": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 1,
+          "odr": 0
+        }
+      }
+    },
+    "H": {
+      "raw": {
+        "MODER": "0x00000000",
+        "OTYPER": "0x00000000",
+        "PUPDR": "0x00000000",
+        "IDR": "0x00000000",
+        "ODR": "0x00000000",
+        "AFRL": "0x00000000",
+        "AFRH": "0x00000000"
+      },
+      "pins": {
+        "PH0": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH1": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH2": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH3": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH4": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH5": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH6": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH7": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH8": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH9": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH10": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH11": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH12": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH13": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH14": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PH15": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        }
+      }
+    },
+    "I": {
+      "raw": {
+        "MODER": "0x00000000",
+        "OTYPER": "0x00000000",
+        "PUPDR": "0x00000000",
+        "IDR": "0x00000000",
+        "ODR": "0x00000000",
+        "AFRL": "0x00000000",
+        "AFRH": "0x00000000"
+      },
+      "pins": {
+        "PI0": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI1": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI2": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI3": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI4": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI5": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI6": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI7": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI8": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI9": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI10": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI11": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI12": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI13": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI14": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        },
+        "PI15": {
+          "mode": "IN",
+          "af": null,
+          "otype": "PP",
+          "pupd": "NONE",
+          "idr": 0,
+          "odr": 0
+        }
+      }
+    }
+  },
+  "can1": {
+    "MCR": "0x00010004",
+    "MSR": "0x00000c00",
+    "TSR": "0x1c000003",
+    "RF0R": "0x00000000",
+    "RF1R": "0x00000000",
+    "IER": "0x00000000",
+    "ESR": "0x00000000",
+    "BTR": "0x00380005",
+    "decoded_btr": {
+      "brp": 6,
+      "ts1": 9,
+      "ts2": 4,
+      "sjw": 1,
+      "tq_total": 14,
+      "bitrate_at_42MHz": 500000,
+      "silent": false,
+      "loopback": false
+    },
+    "filters_cfg": [
+      "0x2a1c0e00",
+      "0x00000000",
+      "0x00000000",
+      "0x00000001",
+      "0x00000000",
+      "0x00000000",
+      "0x00000000",
+      "0x00000001"
+    ]
+  },
+  "can2": {
+    "MCR": "0x00010002",
+    "MSR": "0x00000c0a",
+    "TSR": "0x1c000000",
+    "RF0R": "0x00000000",
+    "RF1R": "0x00000000",
+    "IER": "0x00000000",
+    "ESR": "0x00000000",
+    "BTR": "0x01230000",
+    "decoded_btr": {
+      "brp": 1,
+      "ts1": 4,
+      "ts2": 3,
+      "sjw": 2,
+      "tq_total": 8,
+      "bitrate_at_42MHz": 5250000,
+      "silent": false,
+      "loopback": false
+    }
+  },
+  "spi": {
+    "SPI1": {
+      "CR1": "0x00000b64",
+      "CR2": "0x00000000",
+      "SR": "0x00000002",
+      "DR": "0x0000ff0a"
+    },
+    "SPI2": {
+      "CR1": "0x00000000",
+      "CR2": "0x00000000",
+      "SR": "0x00000000",
+      "DR": "0x00000000"
+    },
+    "SPI3": {
+      "CR1": "0x00000000",
+      "CR2": "0x00000000",
+      "SR": "0x00000000",
+      "DR": "0x00000000"
+    }
+  },
+  "usart": {
+    "USART1": {
+      "SR": "0x000000c0",
+      "BRR": "0x0000",
+      "CR1": "0x00000000",
+      "CR2": "0x00000000",
+      "approx_baud": 0
+    },
+    "USART2": {
+      "SR": "0x000000c0",
+      "BRR": "0x0000",
+      "CR1": "0x00000000",
+      "CR2": "0x00000000",
+      "approx_baud": 0
+    },
+    "USART3": {
+      "SR": "0x000000c0",
+      "BRR": "0x0000",
+      "CR1": "0x00000000",
+      "CR2": "0x00000000",
+      "approx_baud": 0
+    },
+    "UART4": {
+      "SR": "0x000000c0",
+      "BRR": "0x0000",
+      "CR1": "0x00000000",
+      "CR2": "0x00000000",
+      "approx_baud": 0
+    },
+    "UART5": {
+      "SR": "0x00000000",
+      "BRR": "0x0000",
+      "CR1": "0x00000000",
+      "CR2": "0x00000000",
+      "approx_baud": 0
+    },
+    "USART6": {
+      "SR": "0x000000c0",
+      "BRR": "0x02d9",
+      "CR1": "0x0000201c",
+      "CR2": "0x00000000",
+      "approx_baud": 115226
+    }
+  },
+  "i2c": {
+    "I2C1": {
+      "CR1": "0x00000000",
+      "CR2": "0x00000000",
+      "OAR1": "0x00000000"
+    },
+    "I2C2": {
+      "CR1": "0x00000000",
+      "CR2": "0x00000000",
+      "OAR1": "0x00000000"
+    },
+    "I2C3": {
+      "CR1": "0x00000000",
+      "CR2": "0x00000000",
+      "OAR1": "0x00000000"
+    }
+  }
+}

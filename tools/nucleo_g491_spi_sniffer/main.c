@@ -1,18 +1,20 @@
 /* Passive 16-bit SPI1 Mode-0 Sniffer for NUCLEO-G491RE (MB1367).
  *
- * Captures every 16-bit word clocked on SPI1 (SCK + MOSI + CS) into a ring buffer
- * and streams hex frames over STLINK-V3E VCP (USART2 PA2/PA3 @ 115200 baud).
+ * Matches Innova 5310 STM32F427 SPI1 CR1=0x0B64:
+ *   16-bit, MSB-first, Mode 0 (CPOL=0, CPHA=0), ~2.625 MHz.
  *
- * Wiring (Arduino header on Nucleo-G491RE):
- *   - D13 (PA5) -> Target SPI1_SCK  (5310 PB3 / TP?)
- *   - D11 (PA7) -> Target SPI1_MOSI (5310 PA7 / TP?)
- *   - A2  (PA4) -> Target SPI1_NSS  (active-low CS; or tie GND if capturing continuous)
- *   - GND       -> Target GND       (5310 J5 pin 6)
+ * Uses Software Slave Select (SSM=1, SSI=0) so ONLY 3 WIRES are needed:
+ *   - D13 (PA5) -> 5310 SPI1_SCK  (PB3 test pad)
+ *   - D11 (PA7) -> 5310 SPI1_MOSI (PA7 test pad)  [or swap to MISO pad to sniff U6 replies]
+ *   - GND       -> 5310 GND       (J5 pin 6)
+ *
+ * Streams captured 16-bit words as hex over STLINK-V3E VCP (USART2 PA2/PA3 @ 115200 8N1),
+ * grouping bursts separated by >5 ms idle gaps onto separate lines.
  */
 
-typedef unsigned char uint8_t;
+typedef unsigned char  uint8_t;
 typedef unsigned short uint16_t;
-typedef unsigned int  uint32_t;
+typedef unsigned int   uint32_t;
 
 #define RCC_BASE        0x40021000UL
 #define RCC_AHB2ENR     (*(volatile uint32_t *)(RCC_BASE + 0x4C))
@@ -44,28 +46,60 @@ typedef struct {
 #define SPI1_CR1        (*(volatile uint32_t *)(SPI1_BASE + 0x00))
 #define SPI1_CR2        (*(volatile uint32_t *)(SPI1_BASE + 0x04))
 #define SPI1_SR         (*(volatile uint32_t *)(SPI1_BASE + 0x08))
-#define SPI1_DR         (*(volatile uint16_t *)(SPI1_BASE + 0x0C))
+#define SPI1_DR8        (*(volatile uint8_t *)(SPI1_BASE + 0x0C))
 
-static volatile uint16_t g_ring[2048];
-static volatile uint32_t g_wr = 0, g_rd = 0;
+/* SysTick for simple millisecond timestamps */
+#define SYST_CSR        (*(volatile uint32_t *)0xE000E010UL)
+#define SYST_RVR        (*(volatile uint32_t *)0xE000E014UL)
+#define SYST_CVR        (*(volatile uint32_t *)0xE000E018UL)
+
+#define RING_MASK 4095
+static uint8_t  g_ring[4096];
+static uint32_t g_ts[4096];
+static uint32_t g_wr = 0, g_rd = 0;
+static uint32_t g_ms = 0;
+
+static inline void poll_spi(void) {
+    if (SYST_CSR & (1UL << 16)) g_ms++;
+    while (SPI1_SR & (1UL << 0)) {
+        uint8_t b = SPI1_DR8;
+        uint32_t next = (g_wr + 1) & RING_MASK;
+        if (next != g_rd) {
+            g_ring[g_wr] = b;
+            g_ts[g_wr] = g_ms;
+            g_wr = next;
+        }
+    }
+}
 
 static void uart_putc(char c) {
-    while (!(USART2_ISR & (1UL << 7))) {}
+    while (!(USART2_ISR & (1UL << 7))) { poll_spi(); }
     USART2_TDR = (uint8_t)c;
 }
 static void uart_puts(const char *s) { while (*s) uart_putc(*s++); }
-static void uart_puthex16(uint16_t v) {
+static void uart_puthex8(uint8_t v) {
     static const char H[] = "0123456789abcdef";
-    uart_putc(H[(v >> 12) & 0xF]);
-    uart_putc(H[(v >> 8) & 0xF]);
     uart_putc(H[(v >> 4) & 0xF]);
     uart_putc(H[v & 0xF]);
 }
+static void uart_puthex16(uint16_t v) {
+    uart_puthex8((uint8_t)(v >> 8));
+    uart_puthex8((uint8_t)(v & 0xFF));
+}
+static void uart_puthex32(uint32_t v) {
+    uart_puthex16((uint16_t)(v >> 16));
+    uart_puthex16((uint16_t)(v & 0xFFFF));
+}
 
 int main(void) {
-    RCC_AHB2ENR |= (1UL << 0);  /* GPIOA */
+    RCC_AHB2ENR |= (1UL << 0);   /* GPIOA */
     RCC_APB1ENR1 |= (1UL << 17); /* USART2 */
     RCC_APB2ENR |= (1UL << 12);  /* SPI1 */
+
+    /* SysTick: 16 MHz / 16000 = 1 ms tick */
+    SYST_RVR = 16000 - 1;
+    SYST_CVR = 0;
+    SYST_CSR = 5; /* ENABLE | CLKSOURCE=HCLK */
 
     /* PA2/PA3 -> USART2 AF7 */
     GPIOA->MODER = (GPIOA->MODER & ~((3UL << 4) | (3UL << 6))) | (2UL << 4) | (2UL << 6);
@@ -73,31 +107,50 @@ int main(void) {
     USART2_BRR = 139; /* 115200 @ 16 MHz */
     USART2_CR1 = (1UL << 0) | (1UL << 3); /* UE | TE */
 
-    /* PA4(NSS), PA5(SCK), PA7(MOSI) -> SPI1 AF5 (hardware slave RX-only) */
-    GPIOA->MODER = (GPIOA->MODER & ~((3UL << 8) | (3UL << 10) | (3UL << 14))) | (2UL << 8) | (2UL << 10) | (2UL << 14);
-    GPIOA->AFR[0] = (GPIOA->AFR[0] & ~((0xFUL << 16) | (0xFUL << 20) | (0xFUL << 28))) | (5UL << 16) | (5UL << 20) | (5UL << 28);
-    GPIOA->PUPDR = (GPIOA->PUPDR & ~(3UL << 8)) | (1UL << 8); /* PU on NSS */
+    /* PA5(SCK, D13), PA7(MOSI, D11) -> SPI1 AF5 (input-only slave; LD2 on PA5 stays harmless) */
+    GPIOA->MODER = (GPIOA->MODER & ~((3UL << 10) | (3UL << 14))) | (2UL << 10) | (2UL << 14);
+    GPIOA->AFR[0] = (GPIOA->AFR[0] & ~((0xFUL << 20) | (0xFUL << 28))) | (5UL << 20) | (5UL << 28);
 
-    /* SPI1: Slave, RXONLY (bit 10), CPOL=0 CPHA=0, 16-bit data size (DS=0xF in CR2[11:8]) */
-    SPI1_CR2 = (0xFUL << 8);
-    SPI1_CR1 = (1UL << 10) | (1UL << 6); /* RXONLY | SPE */
+    /* SPI1: Slave, RXONLY (bit 10), SSM=1 (bit 9), SSI=0, Mode 0, 8-bit (DS=0x7, FRXTH=1) */
+    SPI1_CR2 = (1UL << 12) | (0x7UL << 8);
+    SPI1_CR1 = (1UL << 10) | (1UL << 9) | (1UL << 6); /* RXONLY | SSM | SPE */
 
-    uart_puts("\r\nODDERON_SPI1_SNIFFER_16BIT READY (D13=SCK D11=MOSI A2=CS)\r\n");
+    uart_puts("\r\nODDERON_SPI1_SNIFFER_8BIT_3WIRE READY (D13=SCK D11=MOSI GND=GND)\r\n");
+
+    uint32_t last_printed_ms = 0;
+    uint32_t last_hb_ms = 0;
+    uint32_t total_bytes = 0;
+    int line_open = 0;
 
     while (1) {
-        while (SPI1_SR & (1UL << 0)) { /* RXNE */
-            uint16_t w = SPI1_DR;
-            uint32_t next = (g_wr + 1) & 2047;
-            if (next != g_rd) {
-                g_ring[g_wr] = w;
-                g_wr = next;
-            }
-        }
+        poll_spi();
+
         if (g_rd != g_wr && (USART2_ISR & (1UL << 7))) {
-            uint16_t w = g_ring[g_rd];
-            g_rd = (g_rd + 1) & 2047;
-            uart_puthex16(w);
-            uart_putc('\n');
+            uint8_t b = g_ring[g_rd];
+            uint32_t t = g_ts[g_rd];
+            g_rd = (g_rd + 1) & RING_MASK;
+            total_bytes++;
+
+            if (!line_open || (t - last_printed_ms) > 5) {
+                if (line_open) uart_puts("\r\n");
+                uart_putc('[');
+                uart_puthex32(t);
+                uart_puts("] ");
+                line_open = 1;
+            } else {
+                uart_putc(' ');
+            }
+            uart_puthex8(b);
+            last_printed_ms = t;
+        } else if ((g_ms - last_hb_ms) >= 2000 && g_rd == g_wr) {
+            last_hb_ms = g_ms;
+            if (line_open) { uart_puts("\r\n"); line_open = 0; }
+            uart_puts("HB ms="); uart_puthex32(g_ms);
+            uart_puts(" bytes="); uart_puthex32(total_bytes);
+            uart_puts(" sr="); uart_puthex16((uint16_t)SPI1_SR);
+            uart_puts(" sck="); uart_putc(((GPIOA->IDR >> 5) & 1) ? '1' : '0');
+            uart_puts(" mosi="); uart_putc(((GPIOA->IDR >> 7) & 1) ? '1' : '0');
+            uart_puts("\r\n");
         }
     }
 }
