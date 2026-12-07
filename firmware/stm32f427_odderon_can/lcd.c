@@ -40,6 +40,7 @@ typedef struct {
 #define COL_CARD        RGB565(10, 14, 20)
 #define COL_BAR_BG      RGB565(24, 32, 44)
 #define COL_BORDER      RGB565(38, 50, 66)
+#define COL_SEL_BG      RGB565(12, 74, 110)
 #define COL_GREEN       RGB565(34, 211, 140)
 #define COL_GREEN_DIM   RGB565(6, 48, 32)
 #define COL_CYAN        RGB565(56, 189, 248)
@@ -201,6 +202,14 @@ static void lcd_draw_box(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_
     lcd_fill_rect((uint16_t)(x + w - 1U), y, 1, h, border);
 }
 
+static void lcd_draw_box_thick(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t fill, uint16_t border) {
+    lcd_fill_rect(x, y, w, h, fill);
+    lcd_fill_rect(x, y, w, 2, border);
+    lcd_fill_rect(x, (uint16_t)(y + h - 2U), w, 2, border);
+    lcd_fill_rect(x, y, 2, h, border);
+    lcd_fill_rect((uint16_t)(x + w - 2U), y, 2, h, border);
+}
+
 static void lcd_draw_bar(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t pct, uint16_t fg) {
     if (pct > 100U) pct = 100U;
     uint16_t fw = (uint16_t)((w * pct) / 100U);
@@ -306,8 +315,9 @@ void lcd_init_display(void) {
 }
 
 static void draw_header(int view, int pro_unlocked) {
+    /* Header title + spatial page slot matching 1..8 Tools Menu order */
     static const char *VNAMES[9] = {
-        "CLUSTER", "MONITOR", "DTCS", "WIRELESS", "SERVICE", "GRAPH", "READY", "TOOLS", "BLACKBOX"
+        "CLU 1/8", "MON 5/8", "DTC 3/8", "WIR 6/8", "SVC 8/8", "GRP 2/8", "RDY 4/8", "TOOLS", "LOG 7/8"
     };
     int vi = (view >= 0 && view < 9) ? view : 0;
     lcd_fill_rect(0, 0, g_lcd_w, 32, COL_HEADER);
@@ -368,14 +378,14 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
         lcd_draw_str((uint16_t)(c2x + 8), 112, "OBD TX / BLOCKED", COL_MUTED, COL_CARD, 1);
 
         lcd_draw_box(10, 168, 300, 64, COL_CARD, COL_BORDER);
-        lcd_draw_str(18, 174, "LAST CAN FRAME  (LD:CLU DTC S:WIFI)", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(18, 174, "LAST CAN FRAME   ENT:ZERO  M:MENU", COL_MUTED, COL_CARD, 1);
         lcd_draw_str(18, 192, "WAITING FOR VEHICLE CAN...", COL_MUTED, COL_CARD, 1);
     } else if (view == 2) {
         /* View 2: All-System OBD-II + UDS 0x19 DTC & MIL Scanner */
         lcd_draw_box(8, 40, 304, 42, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 88, 304, 114, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "ENT:SCAN  ERASE:CLR  M:MENU  FF:RDY", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "ENT:SCAN  ERS:CLR  FF:RDY  M:MENU", COL_MUTED, COL_CARD, 1);
     } else if (view == 3) {
         /* View 3: ESP32 Wi-Fi AP & Bluetooth BLE Bridge */
         lcd_draw_box(8, 40, 304, 84, COL_CARD, COL_BORDER);
@@ -389,34 +399,34 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
         lcd_draw_str(16, 154, "BLE:  ODDERON5310 (FFE0/FFE4/FFE9)", COL_CYAN, COL_CARD, 1);
 
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "LINK:RADIO  S:STEALTH OFF  M:MENU", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "ENT/S:STEALTH  LNK:RADIO  M:MENU", COL_MUTED, COL_CARD, 1);
     } else if (view == 4) {
         /* View 4: Pro Service & Bidirectional Diagnostic Menu */
         lcd_draw_box(8, 40, 304, 162, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "UP/DN:SEL  ENT:RUN  M:MENU  ERS:LCK", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "UP/DN:SEL  ENT:RUN  ERS:LCK M:MENU", COL_MUTED, COL_CARD, 1);
     } else if (view == 5) {
         /* View 5: Live Waveform Grapher + 0-60 Timer + 12V Battery Health */
         lcd_draw_box(8, 40, 304, 102, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 148, 196, 54, COL_CARD, COL_BORDER);
         lcd_draw_box(210, 148, 102, 54, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "UP/DN:CHAN  ENT:RST  M:MENU  LD:CLU", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "UP/DN:CHAN  ENT:RST  LD:CLU M:MENU", COL_MUTED, COL_CARD, 1);
     } else if (view == 6) {
         /* View 6: I/M Smog Readiness Matrix + Pro Fuel Trims & Load */
         lcd_draw_box(8, 40, 304, 96, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 142, 304, 60, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "I/M SMOG + TRIMS   M:MENU   FF:DTCS", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "UP/DN:PAGE  FF:DTCS  M:MENU", COL_MUTED, COL_CARD, 1);
     } else if (view == 7) {
         /* View 7: Visual 2x4 Tool Launcher Menu (M button) */
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "UP/DN:MOVE  ENT:OPEN  M:BACK  S:OFF", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "UP/DN:MOVE  ENT:OPEN  M:BACK", COL_MUTED, COL_CARD, 1);
     } else {
         /* View 8: Standalone 896 KB Bank-2 Flash Black-Box Logger */
         lcd_draw_box(8, 40, 304, 162, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "ERASE:WIPE LOG  USB:DUMP  M:MENU", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "ERASE:WIPE  UP/DN:PAGE  M:MENU", COL_MUTED, COL_CARD, 1);
     }
 
     uint8_t z[8] = {0};
@@ -426,23 +436,24 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
 
 static void update_cluster_view(int can_mode, int auto_obd, uint32_t rx_cnt,
                                 int usb_ok, const obd_live_t *obd,
-                                const dtc_state_t *dtcs, const esp32_status_t *esp) {
+                                const dtc_state_t *dtcs, const esp32_status_t *esp,
+                                int metric) {
     char buf[20];
 
-    uint32_t sp_key = obd->has_speed ? ((uint32_t)obd->speed_kph | 0x10000UL) : 0UL;
+    uint32_t sp_key = (obd->has_speed ? ((uint32_t)obd->speed_kph | 0x10000UL) : 0UL) | ((uint32_t)metric << 20);
     if (sp_key != g_c_speed) {
         g_c_speed = sp_key;
         lcd_fill_rect(12, 58, 88, 54, COL_CARD);
         if (obd->has_speed) {
-            uint32_t mph = ((uint32_t)obd->speed_kph * 621U + 500U) / 1000U;
-            fmt_u32_dec(mph, buf, 1);
+            uint32_t spd = metric ? (uint32_t)obd->speed_kph : (((uint32_t)obd->speed_kph * 621U + 500U) / 1000U);
+            fmt_u32_dec(spd, buf, 1);
             lcd_draw_centered(56, 62, buf, COL_WHITE, COL_CARD, 3);
-            lcd_draw_centered(56, 90, "MPH", COL_MUTED, COL_CARD, 1);
-            lcd_draw_centered(56, 103, (mph == 0) ? "STOPPED" : "DRIVING",
-                              (mph == 0) ? COL_MUTED : COL_GREEN, COL_CARD, 1);
+            lcd_draw_centered(56, 90, metric ? "KM/H" : "MPH", COL_MUTED, COL_CARD, 1);
+            lcd_draw_centered(56, 103, (spd == 0) ? "STOPPED" : "DRIVING",
+                              (spd == 0) ? COL_MUTED : COL_GREEN, COL_CARD, 1);
         } else {
             lcd_draw_centered(56, 64, "--", COL_MUTED, COL_CARD, 3);
-            lcd_draw_centered(56, 96, "MPH", COL_MUTED, COL_CARD, 1);
+            lcd_draw_centered(56, 96, metric ? "KM/H" : "MPH", COL_MUTED, COL_CARD, 1);
         }
     }
 
@@ -505,26 +516,27 @@ static void update_cluster_view(int can_mode, int auto_obd, uint32_t rx_cnt,
         }
     }
 
-    uint32_t cool_key = obd->has_coolant ? (((uint32_t)(obd->coolant_c + 100)) | 0x10000UL) : 0UL;
+    uint32_t cool_key = (obd->has_coolant ? (((uint32_t)(obd->coolant_c + 100)) | 0x10000UL) : 0UL) | ((uint32_t)metric << 20);
     if (cool_key != g_c_cool) {
         g_c_cool = cool_key;
         lcd_fill_rect(116, 142, 88, 54, COL_CARD);
         if (obd->has_coolant) {
             int c = (int)obd->coolant_c;
-            int f = (c * 9) / 5 + 32;
+            int main_t = metric ? c : ((c * 9) / 5 + 32);
+            int sub_t  = metric ? ((c * 9) / 5 + 32) : c;
             int p = 0;
-            if (f < 0) { buf[p++] = '-'; f = -f; }
-            fmt_u32_dec((uint32_t)f, &buf[p], 1);
-            uint16_t n = str_len_u16(buf); buf[n] = 'F'; buf[n + 1] = '\0';
+            if (main_t < 0) { buf[p++] = '-'; main_t = -main_t; }
+            fmt_u32_dec((uint32_t)main_t, &buf[p], 1);
+            uint16_t n = str_len_u16(buf); buf[n] = metric ? 'C' : 'F'; buf[n + 1] = '\0';
             uint16_t col = (c >= 102) ? COL_RED : (c < 50 ? COL_CYAN : COL_WHITE);
             lcd_draw_centered(160, 146, buf, col, COL_CARD, 3);
             char cbuf[16]; int cp = 0;
-            if (c < 0) { cbuf[cp++] = '-'; c = -c; }
-            fmt_u32_dec((uint32_t)c, &cbuf[cp], 1);
-            uint16_t cn = str_len_u16(cbuf); cbuf[cn] = 'C'; cbuf[cn + 1] = '\0';
+            if (sub_t < 0) { cbuf[cp++] = '-'; sub_t = -sub_t; }
+            fmt_u32_dec((uint32_t)sub_t, &cbuf[cp], 1);
+            uint16_t cn = str_len_u16(cbuf); cbuf[cn] = metric ? 'F' : 'C'; cbuf[cn + 1] = '\0';
             lcd_draw_centered(160, 187, cbuf, COL_MUTED, COL_CARD, 1);
         } else {
-            lcd_draw_centered(160, 148, "--F", COL_MUTED, COL_CARD, 3);
+            lcd_draw_centered(160, 148, metric ? "--C" : "--F", COL_MUTED, COL_CARD, 3);
             lcd_draw_centered(160, 187, "TEMP", COL_MUTED, COL_CARD, 1);
         }
     }
@@ -817,18 +829,18 @@ static void update_service_view(const service_state_t *svc, uint32_t ms) {
     for (uint8_t i = 0; i < 6U; i++) {
         uint16_t y = (uint16_t)(48U + i * 21U);
         int sel = (i == svc->cursor);
-        uint16_t bg = sel ? COL_HEADER : COL_CARD;
+        uint16_t bg = sel ? COL_SEL_BG : COL_CARD;
         uint16_t fg = sel ? COL_WHITE : COL_MUTED;
-        if (sel) lcd_draw_box(14, (uint16_t)(y - 2U), 292, 19, COL_HEADER, COL_CYAN);
+        if (sel) lcd_draw_box_thick(14, (uint16_t)(y - 2U), 292, 19, COL_SEL_BG, COL_CYAN);
         const char *label = ITEMS[i];
         if (i == 4 && svc->pro_unlocked) {
             label = "5. PRO WRITE: UNLOCKED (LOCK)";
-            fg = COL_RED;
+            fg = sel ? COL_AMBER : COL_RED;
         } else if (i == 5 && svc->bus_mscan) {
             label = "6. CAN BUS MUX (MS P3/11)";
             fg = COL_AMBER;
         }
-        lcd_draw_str(20, (uint16_t)(y + 4U), sel ? ">" : " ", COL_CYAN, bg, 1);
+        lcd_draw_str(20, (uint16_t)(y + 4U), sel ? ">" : " ", COL_WHITE, bg, 1);
         lcd_draw_str(30, (uint16_t)(y + 4U), label, fg, bg, 1);
     }
 
@@ -1110,14 +1122,18 @@ static void update_menu_view(const dtc_state_t *dtcs, const esp32_status_t *esp,
         uint16_t x = (uint16_t)(8U + col * 154U);
         uint16_t y = (uint16_t)(40U + row * 41U);
         int sel = (i == nav->menu_cursor);
-        uint16_t bg = sel ? COL_HEADER : COL_CARD;
-        uint16_t bd = sel ? COL_CYAN : COL_BORDER;
-        lcd_draw_box(x, y, 150, 36, bg, bd);
-        lcd_draw_str((uint16_t)(x + 8U), (uint16_t)(y + 6U), TNAME[i],
-                     sel ? COL_WHITE : COL_CYAN, bg, 1);
+        uint16_t bg = sel ? COL_SEL_BG : COL_CARD;
+        if (sel) {
+            lcd_draw_box_thick(x, y, 150, 36, COL_SEL_BG, COL_CYAN);
+            lcd_draw_str((uint16_t)(x + 6U), (uint16_t)(y + 6U), ">", COL_GREEN, bg, 1);
+            lcd_draw_str((uint16_t)(x + 15U), (uint16_t)(y + 6U), TNAME[i], COL_WHITE, bg, 1);
+        } else {
+            lcd_draw_box(x, y, 150, 36, COL_CARD, COL_BORDER);
+            lcd_draw_str((uint16_t)(x + 8U), (uint16_t)(y + 6U), TNAME[i], COL_CYAN, bg, 1);
+        }
 
         const char *sub = TSUB[i];
-        uint16_t scol = COL_MUTED;
+        uint16_t scol = sel ? COL_WHITE : COL_MUTED;
         if (i == 2 && dtcs->stored_cnt > 0) {
             sub = "FAULTS FOUND!";
             scol = COL_RED;
@@ -1133,7 +1149,7 @@ static void update_menu_view(const dtc_state_t *dtcs, const esp32_status_t *esp,
             sub = "PRO UNLOCKED!";
             scol = COL_RED;
         }
-        lcd_draw_str((uint16_t)(x + 8U), (uint16_t)(y + 20U), sub, scol, bg, 1);
+        lcd_draw_str((uint16_t)(x + (sel ? 15U : 8U)), (uint16_t)(y + 20U), sub, scol, bg, 1);
     }
 }
 
@@ -1208,7 +1224,7 @@ void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
     }
 
     if (view == 0) {
-        update_cluster_view(can_mode, auto_obd, rx_cnt, usb_ok, obd, dtcs, esp);
+        update_cluster_view(can_mode, auto_obd, rx_cnt, usb_ok, obd, dtcs, esp, nav->metric_units);
     } else if (view == 1) {
         update_monitor_view(can_mode, auto_obd, bitrate, rx_cnt, tx_cnt, blk_cnt,
                             esr, usb_ok, last_id, last_ext, last_data, last_dlc);

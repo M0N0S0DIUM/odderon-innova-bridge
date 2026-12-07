@@ -1226,10 +1226,23 @@ static void stop_auto_obd_for_host(void) {
     if (g_auto_obd) { g_auto_obd = 0; can1_close(); }
 }
 
+/* Canonical 1..8 tool order matching the 2x4 Tools Menu grid */
+static const uint8_t TOOL_ORDER[8] = { 0, 5, 2, 6, 1, 3, 8, 4 };
+
+static uint8_t view_to_tool_slot(int v) {
+    for (uint8_t i = 0; i < 8U; i++) {
+        if (TOOL_ORDER[i] == (uint8_t)v) return i;
+    }
+    return 0U;
+}
+
 static void switch_view(int v) {
     while (v < 0) v += 9;
     v = v % 9;
-    if (v != 7 && g_ui_view != 7) g_prev_view = v;
+    if (v != 7) {
+        g_prev_view = v;
+        g_nav.menu_cursor = view_to_tool_slot(v);
+    }
     g_ui_view = v;
     g_svc.confirm_action = -1;
     g_nav.bb_confirm_clear = 0;
@@ -1601,7 +1614,9 @@ int main(void) {
     int cmd_len = 0;
     uint32_t last_lcd_ms = 0;
     uint32_t btn_lockout_ms = 0;
+    uint32_t hold_next_ms = 0;
     uint16_t prev_btn = 0;
+    int force_lcd = 0;
 
     while (1) {
         if (SYST_CSR & (1UL << 16)) g_ms++;
@@ -1644,11 +1659,23 @@ int main(void) {
             }
         }
 
-        /* Handle all 9 front-panel buttons */
+        /* Handle all 9 front-panel buttons (snappy 95ms debounce + smooth UP/DOWN hold-to-repeat) */
         uint16_t btn = read_buttons_mask();
         uint16_t pressed = (uint16_t)(btn & (uint16_t)(~prev_btn));
-        if (pressed && (g_ms - btn_lockout_ms) >= 220U) {
+        uint16_t nav_hold = (uint16_t)(btn & ((1U << 3) | (1U << 5)));
+        uint16_t trigger = 0;
+
+        if (pressed && (g_ms - btn_lockout_ms) >= 95U) {
+            trigger = pressed;
             btn_lockout_ms = g_ms;
+            hold_next_ms = g_ms + 360U;
+        } else if (nav_hold && (btn == prev_btn) && (int32_t)(g_ms - hold_next_ms) >= 0) {
+            trigger = nav_hold;
+            hold_next_ms = g_ms + 130U;
+        }
+
+        if (trigger) {
+            force_lcd = 1;
             if (g_stealth) {
                 /* Any front-panel button wakes display cleanly from Stealth Mode */
                 g_stealth = 0;
@@ -1657,7 +1684,7 @@ int main(void) {
                 buzzer_click();
             } else if (g_dtcs.confirm_erase) {
                 /* 2-Step DTC Clear Confirmation: ONLY ENTER confirms, ANY other key cancels! */
-                if (pressed & (1U << 4)) {
+                if (trigger & (1U << 4)) {
                     execute_confirmed_dtc_clear();
                 } else {
                     g_dtcs.confirm_erase = 0;
@@ -1665,7 +1692,7 @@ int main(void) {
                 }
             } else if (g_svc.confirm_action >= 0) {
                 /* 2-Step Service Action Confirmation: ONLY ENTER confirms, ANY other key cancels! */
-                if (pressed & (1U << 4)) {
+                if (trigger & (1U << 4)) {
                     execute_service_action(g_svc.confirm_action);
                 } else {
                     g_svc.confirm_action = -1;
@@ -1674,7 +1701,7 @@ int main(void) {
                 }
             } else if (g_nav.bb_confirm_clear) {
                 /* 2-Step Black-Box Wipe Confirmation */
-                if (pressed & (1U << 4)) {
+                if (trigger & (1U << 4)) {
                     g_nav.bb_confirm_clear = 0;
                     bb_clear_all();
                     g_nav.bb_cleared_flag = 1;
@@ -1683,7 +1710,7 @@ int main(void) {
                     g_nav.bb_confirm_clear = 0;
                     buzzer_click();
                 }
-            } else if (pressed & (1U << 0)) {
+            } else if (trigger & (1U << 0)) {
                 /* #1 Red ERASE: Pro unlocked -> lock; DTC -> clear; BlackBox -> wipe; else Mute */
                 if (g_svc.pro_unlocked) {
                     g_svc.pro_unlocked = 0;
@@ -1704,30 +1731,31 @@ int main(void) {
                 }
             } else {
                 buzzer_click();
-                if (pressed & (1U << 8)) {                    /* #9 LD -> Toggle Cluster <-> Graph/0-60 */
+                if (trigger & (1U << 8)) {                    /* #9 LD -> Cluster <-> Graph/0-60 */
                     switch_view((g_ui_view == 0) ? 5 : 0);
-                } else if (pressed & (1U << 7)) {             /* #8 M -> Open/Close Visual 8-Tool Launcher Menu */
+                } else if (trigger & (1U << 7)) {             /* #8 M -> Toggle 2x4 Tools Menu */
                     if (g_ui_view == 7) {
                         switch_view(g_prev_view);
                     } else {
                         g_prev_view = g_ui_view;
+                        g_nav.menu_cursor = view_to_tool_slot(g_ui_view);
                         switch_view(7);
                     }
-                } else if (pressed & (1U << 2)) {             /* #3 FF/DTC -> Toggle DTCs <-> Readiness */
+                } else if (trigger & (1U << 2)) {             /* #3 FF/DTC -> DTCs <-> Smog Readiness */
                     if (g_ui_view == 2) {
                         switch_view(6);
                     } else {
                         switch_view(2);
                         run_readonly_dtc_scan();
                     }
-                } else if (pressed & (1U << 1)) {                 /* #2 S -> Wireless; press again for Stealth Mode */
-                    if (g_ui_view == 3 || g_ui_view == 7) {
+                } else if (trigger & (1U << 1)) {             /* #2 S -> Wireless; press again on Wireless for Stealth */
+                    if (g_ui_view == 3) {
                         g_stealth = 1;
                         lcd_set_backlight(0);
                     } else {
                         switch_view(3);
                     }
-                } else if (pressed & (1U << 3)) {                 /* #4 UP */
+                } else if (trigger & (1U << 3)) {             /* #4 UP */
                     if (g_ui_view == 7) {
                         g_nav.menu_cursor = (uint8_t)((g_nav.menu_cursor + 7U) % 8U);
                     } else if (g_ui_view == 4) {
@@ -1735,12 +1763,13 @@ int main(void) {
                     } else if (g_ui_view == 5) {
                         g_perf.channel = (uint8_t)((g_perf.channel + 5U) % 6U);
                         g_perf.head = 0; g_perf.count = 0;
-                    } else if (g_ui_view == 2 && g_dtcs.scroll_top > 0) {
-                        g_dtcs.scroll_top--;
+                    } else if (g_ui_view == 2) {
+                        if (g_dtcs.scroll_top > 0) g_dtcs.scroll_top--;
                     } else {
-                        switch_view((g_ui_view + 8) % 9);
+                        uint8_t slot = view_to_tool_slot(g_ui_view);
+                        switch_view(TOOL_ORDER[(slot + 7U) % 8U]);
                     }
-                } else if (pressed & (1U << 5)) {               /* #6 DOWN */
+                } else if (trigger & (1U << 5)) {             /* #6 DOWN */
                     if (g_ui_view == 7) {
                         g_nav.menu_cursor = (uint8_t)((g_nav.menu_cursor + 1U) % 8U);
                     } else if (g_ui_view == 4) {
@@ -1748,20 +1777,29 @@ int main(void) {
                     } else if (g_ui_view == 5) {
                         g_perf.channel = (uint8_t)((g_perf.channel + 1U) % 6U);
                         g_perf.head = 0; g_perf.count = 0;
-                    } else if (g_ui_view == 2 && (uint8_t)(g_dtcs.scroll_top + 4) < g_dtcs.total_listed) {
-                        g_dtcs.scroll_top++;
+                    } else if (g_ui_view == 2) {
+                        if ((uint8_t)(g_dtcs.scroll_top + 4) < g_dtcs.total_listed) g_dtcs.scroll_top++;
                     } else {
-                        switch_view((g_ui_view + 1) % 9);
+                        uint8_t slot = view_to_tool_slot(g_ui_view);
+                        switch_view(TOOL_ORDER[(slot + 1U) % 8U]);
                     }
-                } else if (pressed & (1U << 4)) {               /* #5 ENTER */
+                } else if (trigger & (1U << 4)) {             /* #5 ENTER -> Screen primary action */
                     if (g_ui_view == 7) {
-                        static const uint8_t MENU_VIEW[8] = { 0, 5, 2, 6, 1, 3, 8, 4 };
-                        uint8_t target = MENU_VIEW[g_nav.menu_cursor & 7U];
+                        uint8_t target = TOOL_ORDER[g_nav.menu_cursor & 7U];
                         switch_view(target);
                         if (target == 2) run_readonly_dtc_scan();
+                    } else if (g_ui_view == 0) {
+                        /* Cluster: live toggle Imperial (MPH/F) <-> Metric (KM/H/C) */
+                        g_nav.metric_units ^= 1;
+                    } else if (g_ui_view == 1) {
+                        /* Monitor: zero RX/TX/blocked counters */
+                        g_rx_frames = 0; g_tx_frames = 0; g_tx_blocked = 0;
+                    } else if (g_ui_view == 3) {
+                        /* Wireless: enter Stealth Mode (any button wakes) */
+                        g_stealth = 1;
+                        lcd_set_backlight(0);
                     } else if (g_ui_view == 4) {
                         if (g_svc.cursor == 4 && g_svc.pro_unlocked) {
-                            /* Immediate safe lock without modal */
                             execute_service_action(4);
                         } else {
                             g_svc.confirm_action = (int)g_svc.cursor;
@@ -1772,13 +1810,14 @@ int main(void) {
                         perf_reset_run();
                     } else if (g_ui_view == 2) {
                         run_readonly_dtc_scan();
+                    } else if (g_ui_view == 8) {
+                        switch_view(7);
                     } else {
                         switch_view(g_ui_view);
                     }
-                } else if (pressed & (1U << 6)) {               /* #7 LINK -> Toggle Wi-Fi + BLE */
+                } else if (trigger & (1U << 6)) {             /* #7 LINK -> Toggle Wi-Fi + BLE Radio */
                     int was_on = (esp32_get_status()->state != ESP_OFF);
                     esp32_set_enabled(!was_on, g_ms);
-                    switch_view(3);
                 }
             }
         }
@@ -1799,7 +1838,8 @@ int main(void) {
             }
         }
 
-        if ((g_ms - last_lcd_ms) >= 150U) {
+        if (force_lcd || (g_ms - last_lcd_ms) >= 150U) {
+            force_lcd = 0;
             last_lcd_ms = g_ms;
             update_status_leds();
             if (!g_stealth) {

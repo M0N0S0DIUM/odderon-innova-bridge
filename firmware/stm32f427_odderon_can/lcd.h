@@ -99,6 +99,7 @@ typedef struct {
     uint32_t bb_confirm_ms;
     int     bb_cleared_flag;
     int     bb_recording;     /* 1 when live car is being logged to Bank-2 Flash */
+    int     metric_units;     /* 0 = Imperial (MPH/F), 1 = Metric (KPH/C) */
 } ui_nav_t;
 
 void lcd_hw_init(void);
