@@ -185,34 +185,34 @@ static void buzzer_tone(uint32_t half_us, uint32_t cycles) {
     GPIOF->BSRR = (1UL << (13 + 16)); /* PF13 idles LOW (Q2 OFF, 0 mA) */
 }
 static void buzzer_tick(void) {
-    /* Cute crisp high pip for cursor/scroll ticks (~11 ms) */
-    buzzer_tone(80, 35);
+    /* Warm cozy G5 (~784 Hz) pip for cursor/scroll ticks (~18 ms) */
+    buzzer_tone(319, 14);
 }
 static void buzzer_click(void) {
-    /* Cute bouncy 2-note upward chirp for button presses (~37 ms) */
-    buzzer_tone(100, 35);
-    delay_us(5000);
-    buzzer_tone(75, 45);
+    /* Cute warm 2-note rising boop-bop (G5 -> C6, ~43 ms) */
+    buzzer_tone(319, 14);
+    delay_us(4000);
+    buzzer_tone(239, 18);
 }
 static void buzzer_back(void) {
-    /* Gentle 2-note downward pip-boop for back/cancel/stealth (~39 ms) */
-    buzzer_tone(75, 35);
-    delay_us(5000);
-    buzzer_tone(115, 40);
+    /* Gentle warm 2-note falling bop-boop (A5 -> E5, ~45 ms) */
+    buzzer_tone(284, 14);
+    delay_us(4000);
+    buzzer_tone(379, 14);
 }
 static void buzzer_chime(void) {
-    /* Cheerful 3-note rising triad (C7 -> E7 -> G7, ~85 ms) */
-    buzzer_tone(120, 45);
-    delay_us(6000);
-    buzzer_tone(95, 55);
-    delay_us(6000);
-    buzzer_tone(80, 75);
+    /* Warm cheerful 3-note rising triad (E5 -> G5 -> C6, ~105 ms) */
+    buzzer_tone(379, 18);
+    delay_us(5000);
+    buzzer_tone(319, 22);
+    delay_us(5000);
+    buzzer_tone(239, 34);
 }
 static void buzzer_alert(void) {
-    /* Clear 2-tone attention double-buzz for warnings/confirmations */
-    buzzer_tone(110, 90);
-    delay_us(20000);
-    buzzer_tone(110, 90);
+    /* Warm low C5 (~523 Hz) double-boop for warnings/confirmations */
+    buzzer_tone(478, 24);
+    delay_us(17500);
+    buzzer_tone(478, 24);
 }
 
 /* ---- Clocks: 8 MHz HSE -> 168 MHz SYSCLK, 48 MHz USB, 42 MHz APB1, 84 MHz APB2 ---- */
