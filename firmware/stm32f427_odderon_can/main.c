@@ -146,12 +146,12 @@ static void buzzer_tone(uint32_t half_us, uint32_t cycles) {
     if (g_muted) return;
     gpio_set_mode(GPIOF, 7, 1);
     for (uint32_t i = 0; i < cycles; i++) {
-        GPIOF->BSRR = (1UL << 7);        delay_us(half_us);
         GPIOF->BSRR = (1UL << (7 + 16)); delay_us(half_us);
+        GPIOF->BSRR = (1UL << 7);        delay_us(half_us);
     }
-    GPIOF->BSRR = (1UL << (7 + 16)); /* Leave piezo cleanly LOW (0 mA) */
+    GPIOF->BSRR = (1UL << 7); /* PF7 idles HIGH (active-low piezo driver, matches stock idr=1) */
 }
-static void buzzer_click(void) { buzzer_tone(180, 6); }
+static void buzzer_click(void) { buzzer_tone(180, 5); }
 static void buzzer_chime(void) { buzzer_tone(250, 35); delay_us(15000); buzzer_tone(180, 45); }
 static void buzzer_alert(void) { buzzer_tone(320, 50); delay_us(25000); buzzer_tone(320, 50); }
 
@@ -933,6 +933,7 @@ int main(void) {
     gpio_out(GPIOC, 6, 0);
     gpio_out(GPIOD, 3, 1);  /* LCD_RST HIGH */
     gpio_out(GPIOE, 3, 1);  /* U6_CS HIGH */
+    gpio_out(GPIOF, 7, 1);  /* Piezo buzzer idle HIGH (OFF, matches stock idr=1) */
     gpio_out(GPIOF, 13, 0);
     gpio_out(GPIOF, 14, 1); /* Right Red LED OFF */
     gpio_out(GPIOG, 2, 0);  /* ESP32_EN (managed by esp32.c) */
