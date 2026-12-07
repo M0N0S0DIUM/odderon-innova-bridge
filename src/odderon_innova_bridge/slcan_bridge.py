@@ -396,9 +396,163 @@ def stream_obd_mode01(
     return snapshots
 
 
+def decode_sae_j2012_dtc(hi: int, lo: int) -> str | None:
+    """Decode a 2-byte SAE J2012 OBD-II DTC (e.g. 0x03 0x01 -> 'P0301', 0x0000 -> None)."""
+    if hi == 0 and lo == 0:
+        return None
+    prefix = ("P", "C", "B", "U")[(hi >> 6) & 0x03]
+    digit1 = (hi >> 4) & 0x03
+    return f"{prefix}{digit1}{hi & 0x0F:X}{lo:02X}"
+
+
+def decode_obd_dtc_payload(payload: bytes) -> list[str]:
+    """Extract unique SAE J2012 DTC strings from a reassembled Mode 03/07/0A CAN ISO-TP payload.
+
+    In ISO 15765-4 CAN, byte 0 is 0x43/0x47/0x4A, byte 1 is DTC count, and bytes 2.. are 2-byte DTCs.
+    """
+    if len(payload) < 4:
+        return []
+    out: list[str] = []
+    for i in range(2, len(payload) - 1, 2):
+        code = decode_sae_j2012_dtc(payload[i], payload[i + 1])
+        if code and code not in out:
+            out.append(code)
+    return out
+
+
+def _isotp_fc_slcan(rx_id: int, extended: bool) -> str | None:
+    fc = "3000005555555555"
+    if not extended and 0x7E8 <= rx_id <= 0x7EF:
+        return f"t{rx_id - 8:03X}8{fc}"
+    if extended and (rx_id & 0xFFFF0000) == 0x18DA0000:
+        ecu = rx_id & 0xFF
+        return f"T{0x18DA00F1 | (ecu << 8):08X}8{fc}"
+    return None
+
+
+def _isotp_query(
+    client: OdderonSlcanClient,
+    req_bytes: bytes,
+    extended_29bit: bool = True,
+    wait_s: float = 0.30,
+) -> dict[str, bytes]:
+    """Send a strictly read-only OBD-II query (Modes 01/03/07/09/0A) with ISO-TP multi-frame FC reassembly."""
+    if not req_bytes or req_bytes[0] not in (0x01, 0x03, 0x07, 0x09, 0x0A):
+        raise ValueError("Refusing non-read-only OBD-II service")
+    pad = bytes([len(req_bytes)]) + req_bytes + bytes([0x55] * (7 - len(req_bytes)))
+    req_slcan = f"T18DB33F18{pad.hex().upper()}" if extended_29bit else f"t7DF8{pad.hex().upper()}"
+    exp_pos = req_bytes[0] + 0x40
+
+    client._drain()
+    os.write(client.fd, (req_slcan + "\r").encode("ascii"))
+
+    reassembled: dict[str, bytes] = {}
+    pending: dict[int, tuple[int, bytearray, bool]] = {}
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < wait_s:
+        lines = client.read_lines(0.05)
+        for line in lines:
+            fr = parse_slcan_frame(line)
+            if fr is None or len(fr.data) < 2:
+                continue
+            ptype = fr.data[0] >> 4
+            ecu_key = f"0x{fr.can_id:08x}" if fr.extended else f"0x{fr.can_id:03x}"
+            if ptype == 0 and fr.data[1] == exp_pos:
+                flen = fr.data[0] & 0x0F
+                reassembled[ecu_key] = bytes(fr.data[1 : 1 + flen])
+            elif ptype == 1 and len(fr.data) >= 3 and fr.data[2] == exp_pos:
+                total = ((fr.data[0] & 0x0F) << 8) | fr.data[1]
+                buf = bytearray(fr.data[2:8])
+                pending[fr.can_id] = (total, buf, fr.extended)
+                fc = _isotp_fc_slcan(fr.can_id, fr.extended)
+                if fc:
+                    os.write(client.fd, (fc + "\r").encode("ascii"))
+            elif ptype == 2 and fr.can_id in pending:
+                total, buf, _ext = pending[fr.can_id]
+                buf.extend(fr.data[1:8])
+                if len(buf) >= total:
+                    reassembled[ecu_key] = bytes(buf[:total])
+                    del pending[fr.can_id]
+    for cid, (total, buf, ext) in pending.items():
+        ecu_key = f"0x{cid:08x}" if ext else f"0x{cid:03x}"
+        reassembled[ecu_key] = bytes(buf[:total])
+    return reassembled
+
+
+def read_obd_dtcs(
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Read MIL/DTC status (Mode 01 PID 01) + Stored (03), Pending (07), and Permanent (0A) DTCs."""
+    with OdderonSlcanClient(port) as c:
+        c.send_cmd("C")
+        c.send_cmd("S5" if bitrate == 250000 else "S6")
+        if "\x07" in c.send_cmd("O"):
+            raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+
+        mil_resps = _isotp_query(c, bytes([0x01, 0x01]), extended_29bit=extended_29bit)
+        mil_on = False
+        mil_count = 0
+        for payload in mil_resps.values():
+            if len(payload) >= 3:
+                if payload[2] & 0x80:
+                    mil_on = True
+                mil_count = max(mil_count, payload[2] & 0x7F)
+
+        out_modes: dict[str, dict[str, list[str]]] = {}
+        for name, svc in (("stored", 0x03), ("pending", 0x07), ("permanent", 0x0A)):
+            resps = _isotp_query(c, bytes([svc]), extended_29bit=extended_29bit)
+            out_modes[name] = {ecu: decode_obd_dtc_payload(p) for ecu, p in sorted(resps.items())}
+
+        all_stored = sorted({d for lst in out_modes["stored"].values() for d in lst})
+        all_pending = sorted({d for lst in out_modes["pending"].values() for d in lst})
+        all_perm = sorted({d for lst in out_modes["permanent"].values() for d in lst})
+        return {
+            "port": c.port,
+            "mode": "obd_readonly",
+            "bitrate": bitrate,
+            "extended_29bit": extended_29bit,
+            "mil_on": mil_on,
+            "mil_dtc_count": mil_count,
+            "stored": all_stored,
+            "pending": all_pending,
+            "permanent": all_perm,
+            "by_ecu": out_modes,
+        }
+
+
+def read_obd_vin(
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Read vehicle VIN via strictly read-only SAE J1979 Mode 09 PID 02 (ISO-TP multi-frame)."""
+    with OdderonSlcanClient(port) as c:
+        c.send_cmd("C")
+        c.send_cmd("S5" if bitrate == 250000 else "S6")
+        if "\x07" in c.send_cmd("O"):
+            raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+        resps = _isotp_query(c, bytes([0x09, 0x02]), extended_29bit=extended_29bit, wait_s=0.45)
+        vins: dict[str, str] = {}
+        for ecu, payload in sorted(resps.items()):
+            # Payload: [0x49, 0x02, 0x01, <17 ASCII VIN chars>]
+            if len(payload) >= 20:
+                vins[ecu] = payload[3:20].decode("ascii", errors="replace").strip("\x00 ")
+        primary_vin = next(iter(vins.values()), None)
+        return {
+            "port": c.port,
+            "mode": "obd_readonly",
+            "bitrate": bitrate,
+            "extended_29bit": extended_29bit,
+            "vin": primary_vin,
+            "by_ecu": vins,
+        }
+
+
 def set_5310_view(view: str, port: str | None = None) -> dict[str, Any]:
-    """Switch the 5310's TFT LCD between 'cluster', 'monitor', or 'toggle'."""
-    code = {"cluster": "W0", "monitor": "W1", "toggle": "W2"}[view]
+    """Switch the 5310's TFT LCD between 'cluster', 'monitor', 'dtcs', 'wireless', or 'toggle'."""
+    code = {"cluster": "W0", "monitor": "W1", "dtcs": "W2", "wireless": "W3", "toggle": "WT"}[view]
     with OdderonSlcanClient(port) as c:
         resp = c.send_cmd(code)
         return {"port": c.port, "requested": view, "response": resp}

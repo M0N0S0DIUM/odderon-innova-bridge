@@ -24,7 +24,10 @@ All findings below were captured directly from physical hardware (PCB silkscreen
   - `PLLM = 8`, `PLLN = 336`, `PLLP = 2`, `PLLQ = 7`
   - `SYSCLK = 168 MHz`, `APB1 = 42 MHz`, `APB2 = 84 MHz`, `USB = 48.000 MHz`
 - **USB-C Port (`JTYPEC`):** **`PB14` (`OTG_HS_DM`, AF12) & `PB15` (`OTG_HS_DP`, AF12)** — uses `USB_OTG_HS` with internal Full-Speed PHY (not `PA11/PA12` `OTG_FS`, which is why ST's ROM USB DFU bootloader does not enumerate on USB-C).
-- **Wireless Module (`BT2`, `ESP32-WROOM-32D`):** **`USART6`** on `PG14` (TX, AF8) & `PG9` (RX, AF8) @ `115200` baud (`BRR = 0x02D9` at 84 MHz APB2).
+- **Wireless Module (`BT2`, `ESP32-WROOM-32D`):**
+  - **`USART6`** on `PG14` (TX, AF8) & `PG9` (RX, AF8) @ `115200` baud (`BRR = 0x02D9` at 84 MHz APB2).
+  - **`PG2` (`OUT`) = `ESP32_EN`** (active-high enable / reset).
+  - Runs Espressif **`ESP-AT v1.1.3.0`** (`SDK v3.0.7`) out of the box with both **Wi-Fi SoftAP + TCP (`AT+CWMODE=2`, `AT+CWSAP`, `AT+CIPSERVER=1,35000`)** AND **BLE GATT Server (`AT+BLEINIT=2`, Service `0xFFE0`: `0xFFE4` Notify char 1, `0xFFE9` Write char 2)** — used by `odderon-5310-can-0.6` to serve a strictly read-only **standard `ELM327 v1.5` interface** over both Wi-Fi and Bluetooth LE simultaneously!
 - **OBD-II Front-End ASIC (`U6`, `CARMD 52-1001-L`, QFN-56):**
   - All 12 active OBD-II lines from connector `P2` route via `100 Ω` series resistors + TVS diodes (`R41–R49, R69–R73, D3–D15`) directly into `U6`. There is no separate 8-pin CAN transceiver IC.
   - **`SPI1`** is configured as **16-bit Master, Mode 0 (`CR1 = 0x0B64`, 2.625 MHz)** on:
@@ -55,8 +58,22 @@ All findings below were captured directly from physical hardware (PCB silkscreen
   - NAND `U5` uses `PD7` (`FMC_NCE2`, kept HIGH when using LCD) + `PD11`/`PD12` (`CLE`/`ALE`).
   - **TFT LCD** uses **`PG10` (`FMC_NE3`, Bank 1 Subbank 3 @ `0x68000000`)** and **`PF0` (`FMC_A0` = `RS` / `D/C`: Command `0x68000000`, Data `0x68000001`)**.
   - Verified live controller identity: MIPI-DCS 320×240 RGB565 (`RDID1=0xE3`, `RDDPM=0x9C` when ON, `RDDCOLMOD=0x05`, **`MADCTL=0xA0`** = upright landscape RGB left-to-right).
+  - **LCD Hardware Reset (`/RST`):** **`PD3`** (active-low).
   - **LCD Backlight:** `PC7` (`TIM3_CH2` / GPIO HIGH).
-- **Front-Panel Buttons & Buzzer:**
-  - Front buttons: `PF1..PF6` (`IN` with internal pull-up, active-low; holding any button at USB plug-in forces Sector-0 USB-C bootloader; short press in app toggles Cluster ↔ Monitor view).
+- **Front-Panel Status LEDs (all active-low: `0` = ON, `1` = OFF):**
+  - **Left LED (Green):** **`PG12`**
+  - **Middle LED (Yellow):** **`PG13`**
+  - **Right LED (Red):** **`PF14`**
+- **All 9 Front-Panel Buttons (active-low with internal `PU`) & Piezo Buzzer:**
+  - `PF2` = Red **ERASE** (safety-locked in Odderon firmware → Buzzer Mute toggle)
+  - `PD13` = **S** (System / Wireless View)
+  - `PF3` = **FF / DTC** (DTC & Readiness Scan View)
+  - `PF5` = **UP ▲** (Previous View)
+  - `PF1` = **ENTER ↵** (Refresh / Rescan DTCs)
+  - `PF4` = **DOWN ▼** (Next View)
+  - `PF6` = **LINK / POWER** (Toggle ESP32 Wi-Fi + BLE ON/OFF)
+  - `PG0` = **M** (CAN/SLCAN Monitor View)
+  - `PF15` = **LD** (Odderon Hybrid Cluster View)
   - Piezo Buzzer: `PF7` (`TIM11_CH1` / GPIO square wave).
+  - *(Holding any of `PF1..PF6` at USB plug-in forces the Sector-0 USB-C recovery bootloader.)*
 - **Other AF pins configured at boot:** `USART1` (`PA9/PA10` AF7), `UART4` (`PA0/PA1` AF8).

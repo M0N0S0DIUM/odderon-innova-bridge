@@ -24,6 +24,8 @@ from .slcan_bridge import (
     discover_obd_pids,
     poll_obd_mode01,
     query_can_status,
+    read_obd_dtcs,
+    read_obd_vin,
     set_5310_view,
     sniff_can_listen_only,
     stream_obd_mode01,
@@ -119,8 +121,18 @@ def build_parser() -> argparse.ArgumentParser:
     cdp.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
     cdp.add_argument("--port", help="Explicit /dev/ttyACMx path")
 
-    cv = sub.add_parser("can-view", help="Switch the 5310 TFT LCD view (cluster / monitor / toggle)")
-    cv.add_argument("view", choices=["cluster", "monitor", "toggle"])
+    cdt = sub.add_parser("can-dtcs", help="Read MIL + Stored (03), Pending (07), Permanent (0A) DTCs (read-only)")
+    cdt.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    cdt.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    cdt.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cvin = sub.add_parser("can-vin", help="Read vehicle VIN via Mode 09 PID 02 (ISO-TP multi-frame, read-only)")
+    cvin.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    cvin.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    cvin.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cv = sub.add_parser("can-view", help="Switch the 5310 TFT LCD view (cluster/monitor/dtcs/wireless/toggle)")
+    cv.add_argument("view", choices=["cluster", "monitor", "dtcs", "wireless", "toggle"])
     cv.add_argument("--port", help="Explicit /dev/ttyACMx path")
     return p
 
@@ -260,6 +272,22 @@ def main(argv: list[str] | None = None) -> int:
                 extended_29bit=not args.std11,
                 port=args.port,
             ),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-dtcs":
+        _emit(
+            read_obd_dtcs(bitrate=args.bitrate, extended_29bit=not args.std11, port=args.port),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-vin":
+        _emit(
+            read_obd_vin(bitrate=args.bitrate, extended_29bit=not args.std11, port=args.port),
             args.mqtt_broker,
             args.mqtt_topic,
         )

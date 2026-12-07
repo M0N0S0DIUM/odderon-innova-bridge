@@ -11,9 +11,10 @@ Verified live on a **2024 Honda Accord Hybrid** (6 responding ECUs over 29-bit 5
 | Layer | Implementation | Highlights |
 | --- | --- | --- |
 | **Unbrickable Sector-0 USB-C Bootloader** | `firmware/stm32f427_usb_bootloader/` (`0x08000000`) | 3.8 KB bare-metal `USB_OTG_HS` (`PB14/PB15`) CDC-ACM (`1209:0D5B`), CRC32 verified OTA flashing in ~0.2s via `tools/usb_boot_flash.py`; holding any front button (`PF1..PF6`) at plug-in forces recovery mode. |
-| **Clean-Room Odderon CAN/OBD-II App (`v0.5`)** | `firmware/stm32f427_odderon_can/` (`0x08004000`) | Lawicel SLCAN CDC-ACM (`1209:0D53`), verified `CARMD 52-1001-L` HS-CAN pin-6/14 SPI1 driver (`r06=0x02, r00=0x93, r01=0x1B`), hardware Listen-Only (`SILM=1`), firmware-enforced read-only Mode `01/03/07/09/0A` TX whitelist, standalone auto-OBD gauge mode when unplugged from USB. |
-| **Built-in 320×240 TFT LCD UI** | `firmware/stm32f427_odderon_can/lcd.c` | 8-bit 8080 parallel over `FMC_NE3` (`PG10`/`PF0`, `MADCTL=0xA0`, RGB565). Press any front button (`PF1..PF6`) or run `innova-bridge can-view` to toggle between **Odderon Hybrid Cluster** (Speed, HV SOC, Engine RPM/EV, Fuel, Coolant, 12V Bus) and **CAN/SLCAN Monitor**. |
-| **Host CLI, SocketCAN & MQTT Bridge** | `src/odderon_innova_bridge/` | `can-status`, `can-obd`, `can-stream` (JSONL + MQTT), `can-discover-pids`, `can-sniff`, `can-view`, plus native Linux `slcand` SocketCAN support. |
+| **Clean-Room Odderon CAN/OBD-II App (`v0.6`)** | `firmware/stm32f427_odderon_can/` (`0x08004000`) | USB-C Lawicel SLCAN (`1209:0D53`), verified `CARMD 52-1001-L` HS-CAN pin-6/14 driver, auto-protocol detection across all 4 CAN standards (`500k`/`250k` × `11b`/`29b`), ISO-TP multi-frame Mode `01/03/07/09/0A` DTC & VIN support, all 9 buttons, all 3 status LEDs (`PG12`/`PG13`/`PF14`), and piezo buzzer (`PF7`). |
+| **Wireless Wi-Fi & BLE ELM327 (`ESP32-WROOM-32D`)** | `firmware/stm32f427_odderon_can/esp32.c` | Standard strictly read-only **`ELM327 v1.5`** over **Wi-Fi SoftAP (`Odderon-5310` / `odderon5310`, TCP `192.168.4.1:35000`)** AND **Bluetooth LE (`Odderon5310`, GATT `0xFFE0` / `0xFFE4` Notify / `0xFFE9` Write)** — compatible with `Car Scanner`, `Odderon Vehicle`, `python-OBD`, and multi-car CAN vehicles. |
+| **Built-in 320×240 TFT LCD UI** | `firmware/stm32f427_odderon_can/lcd.c` | 4 live views over 8-bit `FMC_NE3` (`MADCTL=0xA0`, RGB565): **Cluster** (`LD`), **Monitor** (`M`), **DTCs & Readiness** (`FF/DTC`), and **Wireless** (`S`), plus `LINK` to toggle Wi-Fi+BLE and safety-locked `ERASE` for mute. |
+| **Host CLI, SocketCAN & MQTT Bridge** | `src/odderon_innova_bridge/` | `can-status`, `can-obd`, `can-stream` (JSONL + MQTT), `can-discover-pids`, `can-dtcs`, `can-vin`, `can-sniff`, `can-view`, plus native Linux `slcand` SocketCAN. |
 
 ---
 
@@ -56,9 +57,16 @@ cd ~/Projects/odderon-innova-bridge
 # Passive hardware Listen-Only raw CAN sniff (SILM=1, physically cannot transmit)
 .venv/bin/innova-bridge can-sniff --duration 5
 
-# Switch the 5310 built-in TFT LCD view remotely (or press any button on the 5310)
+# Read MIL + Stored (03), Pending (07), and Permanent (0A) DTCs (ISO-TP multi-frame)
+.venv/bin/innova-bridge can-dtcs
+
+# Read vehicle VIN via Mode 09 PID 02
+.venv/bin/innova-bridge can-vin
+
+# Switch the 5310 built-in TFT LCD view remotely (or use the 9 physical front buttons)
 .venv/bin/innova-bridge can-view cluster
-.venv/bin/innova-bridge can-view monitor
+.venv/bin/innova-bridge can-view dtcs
+.venv/bin/innova-bridge can-view wireless
 
 # Native Linux SocketCAN (read-only Listen-Only mode via slcand)
 sudo slcand -o -c -s6 /dev/ttyACM0 can0 && sudo ip link set up can0 && candump can0

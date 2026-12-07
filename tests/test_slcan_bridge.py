@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 
 from odderon_innova_bridge.slcan_bridge import (
+    decode_obd_dtc_payload,
+    decode_sae_j2012_dtc,
     encode_mode01_slcan_request,
     parse_mode01_can_reply,
     parse_slcan_frame,
@@ -65,3 +67,15 @@ def test_summarize_obd_snapshot_from_real_accord_capture() -> None:
     assert summary["fuel_level"] == 47.45
     assert summary["module_voltage"] == 14.517
     assert summary["throttle"] == 17.65
+
+
+def test_decode_sae_j2012_dtcs_and_payload() -> None:
+    assert decode_sae_j2012_dtc(0x03, 0x01) == "P0301"
+    assert decode_sae_j2012_dtc(0x40, 0x35) == "C0035"
+    assert decode_sae_j2012_dtc(0x90, 0x00) == "B1000"
+    assert decode_sae_j2012_dtc(0xC1, 0x00) == "U0100"
+    assert decode_sae_j2012_dtc(0x00, 0x00) is None
+
+    # Mode 03 positive response (0x43), 3 DTCs: P0301, P0420, U0100 + 0x0000 padding
+    payload = bytes.fromhex("430303010420C1000000")
+    assert decode_obd_dtc_payload(payload) == ["P0301", "P0420", "U0100"]
