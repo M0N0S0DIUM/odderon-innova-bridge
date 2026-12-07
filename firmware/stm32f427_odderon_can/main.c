@@ -6,10 +6,10 @@
  *   - USB-C       : PB14 (OTG_HS_DM, AF12), PB15 (OTG_HS_DP, AF12) -> Linux /dev/ttyACM*
  *   - U6 CARMD    : SPI1 (PB3 SCK, PA6 MISO, PA7 MOSI, AF5; PE3 CS), 16-bit Mode 0
  *   - CAN1        : PA11 (CAN1_RX, AF9), PA12 (CAN1_TX, AF9), 500k / 250k / 125k
- *   - TFT LCD     : 320x240 8-bit 8080 FMC_NE3 (PG10/PF0/PD0,1,4,5,14,15/PE7..10), PD3 RST, PC7 BL
+ *   - TFT LCD     : 320x240 8-bit 8080 FMC_NE3 (PG10/PF0/PD0,1,4,5,14,15/PE7..10), PD3 RST, PF7 BL (Q1)
  *   - ESP32 WiFi+BLE : USART6 (PG14 TX, PG9 RX @ 115200, AF8), PG2 EN
  *   - Status LEDs : PG12 (Left Green), PG13 (Middle Yellow), PF14 (Right Red) — all active-low
- *   - Buzzer      : PF7 (active-low piezo, idles HIGH)
+ *   - Buzzer      : PF13 (Q2 2N7002 N-ch MOSFET + D2 flyback, active-high, idles LOW)
  *   - 9 Buttons   : PF2(ERASE/LOCK), PD13(S/WIFI), PF3(FF/DTC), PF5(UP), PF1(ENTER),
  *                   PF4(DOWN), PF6(LINK/WIFI-TOGGLE), PG0(M/MON<->SVC), PF15(LD/CLUSTER)
  *
@@ -174,41 +174,45 @@ static void set_leds(int green, int yellow, int red) {
     GPIOF->BSRR = red    ? (1UL << (14 + 16)) : (1UL << 14);
 }
 
-/* ---- Piezo Buzzer (PF7) ---- */
+/* ---- Magnetic Buzzer (PF13 -> Q2 2N7002 N-ch MOSFET, active-high, idles LOW) ---- */
 static void buzzer_tone(uint32_t half_us, uint32_t cycles) {
     if (g_muted) return;
-    gpio_set_mode(GPIOF, 7, 1);
+    gpio_set_mode(GPIOF, 13, 1);
     for (uint32_t i = 0; i < cycles; i++) {
-        GPIOF->BSRR = (1UL << (7 + 16)); delay_us(half_us);
-        GPIOF->BSRR = (1UL << 7);        delay_us(half_us);
+        GPIOF->BSRR = (1UL << 13);        delay_us(half_us);
+        GPIOF->BSRR = (1UL << (13 + 16)); delay_us(half_us);
     }
-    GPIOF->BSRR = (1UL << 7); /* PF7 idles HIGH (active-low piezo driver, matches stock idr=1) */
+    GPIOF->BSRR = (1UL << (13 + 16)); /* PF13 idles LOW (Q2 OFF, 0 mA) */
 }
 static void buzzer_tick(void) {
-    /* Cute crisp high pip for cursor/scroll ticks (~5.6 ms) */
-    buzzer_tone(155, 18);
+    /* Cute crisp high pip for cursor/scroll ticks (~11 ms) */
+    buzzer_tone(80, 35);
 }
 static void buzzer_click(void) {
-    /* Cute bouncy 2-note upward micro-chirp for button presses (~12 ms) */
-    buzzer_tone(195, 16);
-    buzzer_tone(146, 20);
+    /* Cute bouncy 2-note upward chirp for button presses (~37 ms) */
+    buzzer_tone(100, 35);
+    delay_us(5000);
+    buzzer_tone(75, 45);
 }
 static void buzzer_back(void) {
-    /* Gentle 2-note downward pip-boop for back/cancel/no-car (~12.7 ms) */
-    buzzer_tone(155, 16);
-    buzzer_tone(215, 18);
+    /* Gentle 2-note downward pip-boop for back/cancel/stealth (~39 ms) */
+    buzzer_tone(75, 35);
+    delay_us(5000);
+    buzzer_tone(115, 40);
 }
 static void buzzer_chime(void) {
-    /* Cheerful 3-note rising triad (C7 -> E7 -> G7, ~33 ms) */
-    buzzer_tone(238, 24);
-    buzzer_tone(189, 28);
-    buzzer_tone(159, 36);
+    /* Cheerful 3-note rising triad (C7 -> E7 -> G7, ~85 ms) */
+    buzzer_tone(120, 45);
+    delay_us(6000);
+    buzzer_tone(95, 55);
+    delay_us(6000);
+    buzzer_tone(80, 75);
 }
 static void buzzer_alert(void) {
-    /* Clear 2-tone attention double-boop for warnings/confirmations */
-    buzzer_tone(285, 35);
-    delay_us(18000);
-    buzzer_tone(240, 40);
+    /* Clear 2-tone attention double-buzz for warnings/confirmations */
+    buzzer_tone(110, 90);
+    delay_us(20000);
+    buzzer_tone(110, 90);
 }
 
 /* ---- Clocks: 8 MHz HSE -> 168 MHz SYSCLK, 48 MHz USB, 42 MHz APB1, 84 MHz APB2 ---- */
@@ -1601,8 +1605,8 @@ int main(void) {
     gpio_out(GPIOC, 6, 0);
     gpio_out(GPIOD, 3, 1);  /* LCD_RST HIGH */
     gpio_out(GPIOE, 3, 1);  /* U6_CS HIGH */
-    gpio_out(GPIOF, 7, 1);  /* Piezo buzzer idle HIGH (OFF, matches stock idr=1) */
-    gpio_out(GPIOF, 13, 0);
+    gpio_out(GPIOF, 7, 1);  /* LCD Backlight ON (verified PF7 -> Q1) */
+    gpio_out(GPIOF, 13, 0); /* Buzzer OFF (verified PF13 -> Q2 2N7002, active-high) */
     gpio_out(GPIOF, 14, 1); /* Right Red LED OFF */
     gpio_out(GPIOG, 2, 0);  /* ESP32_EN (managed by esp32.c) */
     gpio_out(GPIOG, 3, 1);

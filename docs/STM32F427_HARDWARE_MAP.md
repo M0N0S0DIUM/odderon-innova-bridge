@@ -59,7 +59,7 @@ All findings below were captured directly from physical hardware (PCB silkscreen
   - **TFT LCD** uses **`PG10` (`FMC_NE3`, Bank 1 Subbank 3 @ `0x68000000`)** and **`PF0` (`FMC_A0` = `RS` / `D/C`: Command `0x68000000`, Data `0x68000001`)**.
   - Verified live controller identity: MIPI-DCS 320×240 RGB565 (`RDID1=0xE3`, `RDDPM=0x9C` when ON, `RDDCOLMOD=0x05`, **`MADCTL=0xA0`** = upright landscape RGB left-to-right).
   - **LCD Hardware Reset (`/RST`):** **`PD3`** (active-low).
-  - **LCD Backlight:** `PC7` (`TIM3_CH2` / GPIO HIGH).
+  - **LCD Backlight:** `PF7` (`TIM11_CH1` / `Q1` AO2300 MOSFET, active-high; `0` = true hardware backlight OFF).
 - **Front-Panel Status LEDs (all active-low: `0` = ON, `1` = OFF):**
   - **Left LED (Green):** **`PG12`**
   - **Middle LED (Yellow):** **`PG13`**
@@ -74,6 +74,6 @@ All findings below were captured directly from physical hardware (PCB silkscreen
   - `PF6` = **LINK / POWER** (Toggle ESP32 Wi-Fi + BLE ON/OFF)
   - `PG0` = **M** (CAN/SLCAN Monitor View)
   - `PF15` = **LD** (Odderon Hybrid Cluster View)
-  - Piezo Buzzer: `PF7` (`TIM11_CH1` / GPIO square wave).
+  - Magnetic Buzzer: `PF13` (`Q2` 2N7002 N-channel MOSFET + `D2` flyback diode, active-high, idles LOW).
   - *(Holding any of `PF1..PF6` at USB plug-in forces the Sector-0 USB-C recovery bootloader.)*
 - **Other AF pins configured at boot:** `USART1` (`PA9/PA10` AF7), `UART4` (`PA0/PA1` AF8).
