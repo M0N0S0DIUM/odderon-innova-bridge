@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import json
+
 from odderon_innova_bridge.vci_protocol import (
     DATA_HEADER,
+    HHT_NOTIFY_FLAG_VEHICLE_DATA,
     STATUS_HEADER,
     VciErrorCode,
     VciReadOnlyCommand,
     VciStatusMarker,
     VciStreamAssembler,
+    build_hht_register_payload,
     build_register_pids_payload,
+    decode_hht_notification,
     decode_mode01_value,
     decode_vci_frame,
     encode_vci_request,
@@ -73,3 +79,39 @@ def test_live_pid_register_payload_and_decoding() -> None:
     assert decoded[0]["signal"] == "speed" and decoded[0]["value"] == 88.0
     assert decoded[1]["signal"] == "rpm" and decoded[1]["value"] == 1650.0
     assert decoded[2]["signal"] == "hv_battery_soc" and abs(decoded[2]["value"] - 66.67) < 0.05
+
+
+def test_hht_register_payload_and_real_car_capture_replay() -> None:
+    # RegisterNotificationQFree (0xCE) with VEHICLE_DATA_NOTIFICATION (0x00000100 LE)
+    payload = build_hht_register_payload(HHT_NOTIFY_FLAG_VEHICLE_DATA)
+    assert payload == bytes([0x00, 0x01, 0x00, 0x00])
+    assert encode_vci_request(VciReadOnlyCommand.REGISTER_NOTIFICATION_QFREE, payload) == bytes.fromhex(
+        "adce040001000080"
+    )
+
+    capture = Path(__file__).resolve().parents[1] / "evidence" / "5310_car_hht_test.jsonl"
+    assert capture.exists()
+    asm = VciStreamAssembler()
+    hht_events = []
+    for line in capture.read_text(encoding="utf-8").splitlines():
+        rec = json.loads(line)
+        if rec["direction"] == "rx":
+            for frame in asm.feed(bytes.fromhex(rec["payload_hex"])):
+                dec = decode_hht_notification(frame)
+                if dec is not None:
+                    hht_events.append(dec)
+
+    assert len(hht_events) == 14
+    assert hht_events[0] == {"notification_type": "eventData", "status_code": 1, "status": "ready"}
+    assert hht_events[-1] == {"notification_type": "eventData", "status_code": 2, "status": "transferCompleted"}
+
+    guid_evt = [e for e in hht_events if e.get("event_sub_name") == "guidAndVin" and e.get("status") == "payload"][0]
+    assert guid_evt["encrypted"] is False
+    assert guid_evt["guid"] == "bb6cf55e-b8e6-46d5-8b90-71f50a6fca05"
+
+    vinfo_evt = [
+        e for e in hht_events if e.get("event_sub_name") == "obd2VehicleInfo" and e.get("status") == "payload"
+    ][0]
+    assert vinfo_evt["encrypted"] is True
+    assert vinfo_evt["aes16_block_count"] == 35
+    assert vinfo_evt["aes16_unique_blocks"] == 7

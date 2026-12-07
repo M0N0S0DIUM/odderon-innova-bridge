@@ -13,6 +13,7 @@ from .ble_transport import (
     dump_ble_gatt,
     passive_ble_listen,
     probe_ble_readonly,
+    pull_hht_notifications,
     scan_innova_ble,
     stream_ble_live_pids,
 )
@@ -68,6 +69,10 @@ def build_parser() -> argparse.ArgumentParser:
     blive.add_argument("--pids", default="0D,0C,05,5B,42", help="Comma-separated hex Mode 01 PIDs (default: 0D,0C,05,5B,42)")
     blive.add_argument("--interval-ms", type=int, default=500)
     blive.add_argument("--duration", type=float, default=10.0)
+
+    bhht = sub.add_parser("ble-hht-pull", help="Register HHT vehicle data notifications (0xCE) and decode 0xDA 0xC1 blocks")
+    bhht.add_argument("address", help="BLE MAC address (e.g. 8C:CE:4E:BC:D4:86)")
+    bhht.add_argument("--duration", type=float, default=10.0)
 
     rp = sub.add_parser("replay", help="Decode an offline JSONL packet capture")
     rp.add_argument("jsonl_path", help="Path to packet capture JSONL")
@@ -141,6 +146,11 @@ def main(argv: list[str] | None = None) -> int:
                 logger=logger,
             )
         )
+        _emit(result, args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "ble-hht-pull":
+        result = asyncio.run(pull_hht_notifications(args.address, duration_s=args.duration, logger=logger))
         _emit(result, args.mqtt_broker, args.mqtt_topic)
         return 0
 

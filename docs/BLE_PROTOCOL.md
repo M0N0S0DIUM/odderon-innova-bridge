@@ -62,12 +62,42 @@ From `com.innova.sdk_core.protocol.vci.VciFrameCodec` & `VciChecksum` (used for 
 | `0xE5` | `GET_GUID` | `AD E5 00 92` | Tool GUID |
 | `0xE7` | `GET_USB_PRODUCT_ID` | `AD E7 00 94` | Tool USB Product ID (`0x03E0`) |
 
-### Next Live Bench Verification Step
-Unplug the Innova 5310 from USB (so `CarScan31` resumes BLE advertising) and run:
+### 5. Verified Live In-Car Test Results (Innova 5310 `0x03E0` in 2024 Honda Accord)
+
+Tested live over BLE against physical `CarScan31` (`8C:CE:4E:BC:D4:86`, FW `V18.04.03`, DB `V18.04.11`) while plugged into the vehicle's OBD-II port (`evidence/5310_ble_probe.jsonl`, `evidence/5310_car_hht_test.jsonl`, `evidence/5310_car_live_pid_test.jsonl`, `evidence/5310_car_vci80_test.jsonl`):
+
+| Command | Request Hex | Physical 5310 Reply | Conclusion |
+| --- | --- | --- | --- |
+| `GET_USB_PRODUCT_ID (0xE7)` | `AD E7 00 94` | `DATA` `e003` (`0x03E0`) | **Works** (`5310 New`) |
+| `GET_GUID (0xE5)` | `AD E5 00 92` | `DATA` `bb6cf55e-b8e6-46d5-8b90-71f50a6fca05` | **Works** |
+| `GET_TOOL_SETTINGS (0xE1)` | `AD E1 00 8E` / `AD E1 01 01 90` | `DATA` `V18.04.03` / `V18.04.11` | **Works** |
+| `GET_STORED_VEHICLES (0x81)` | `AD 81 00 2E` | `DATA` `"1,,,,,"` | **Works** |
+| `REGISTER_NOTIFICATION_QFREE (0xCE)` | `AD CE 04 00 01 00 00 80` | `ACK` + **14 `0xDA 0xC1` HHT push frames** in `1.62s` | **Works (HHT report push only)** |
+| `START_VEHICLE_DISCOVERY (0x48)` | `AD 48 00 F5` | `NACK (0x04 = ERROR_MSG_NOT_SUPPORTED)` | **Not supported on Handheld** |
+| `GET_VIN (0x40)` | `AD 40 00 ED` | `NACK (0x02 = ERROR_NO_VEHICLE_DATA)` | **Not populated via VCI pull** |
+| `GET_SUPPORTED_PIDS (0x41)` | `AD 41 00 EE` | `STATUS ACK (0xDD 42 02 00 C1 00)`, no data | **Stub-ACKed on Handheld** |
+| `REGISTER_PIDS (0x42)` / `GET_REGISTERED_PID (0x45)` / `STREAM (0x46)` | `AD 42 06 32 00 01 0C 0D 05 46` / `AD 46 01 01 F5` | `STATUS ACK`, zero live PID frames | **Stub-ACKed on Handheld** |
+| `VCI_WRAPPER (0x80)` (`ToolGetEcuVoltage`, `Obd2QueryProtocol`, `Obd2LinkVin`, `LinkObd2LiveDataPid`) | `AD 80 0B 04 00 00 00 65 00 00 00 ...` | `STATUS ACK`, no data | **Stub-ACKed on Handheld** |
+| `DATA_LOGGING.GET_LOG (0x5A sub 0x04)` | `AD 5A 01 04 0C` | `STATUS ACK`, no data | **Stub-ACKed on Handheld** |
+
+### 6. Handheld Tool (HHT) Push Protocol (`0xCE` -> `0xDA 0xC1`)
+
+RepairSolutions2 classifies `CarScan31` (`0x03E0`) strictly as `type: "Handheld"` (`isHandheld = true`, `isVCIInBluetoothMode = false`). Rather than interactive VCI PID polling, the 5310 uses the **HHT Vehicle Data Notification** push channel:
+
+1. Host writes `RegisterNotificationQFree (0xCE)` with 4-byte LE bitmask `0x00000100` (`VEHICLE_DATA_NOTIFICATION`): `AD CE 04 00 01 00 00 80`.
+2. Scanner replies `0xDD 0xCF 02 00 C1 00` (`ACK`) and pushes a sequence of `0xDA 0xC1` frames:
+   - `notificationId = 0x11` (`eventData`): `payload[1]` = `0` (`notReady`), `1` (`ready`), `2` (`transferCompleted`).
+   - `notificationId = 0x10` (`payloadData`): `payload[1..2]` = LE `eventSubId`, `payload[3]` = `1` (`init` + 4B CRC32), `2` (`payload`), `0` (`complete`).
+   - Inside `status == 2` (`payload`): 21-byte header (`total_len:u32, ver:u8, inner_len:u32, rec_type:u32, reserved:u32, enc_flag:u32`) followed by `inner` bytes.
+3. **Captured real-car blocks (`evidence/5310_car_hht_test.jsonl`):**
+   - `sub=2 (guidAndVin)`: `enc=0` (plaintext ASCII GUID `bb6cf55e-b8e6-46d5-8b90-71f50a6fca05`).
+   - `sub=11 (odb2MonitorAndSupportedPid)`: 40B, **`enc=1` (AES-128-ECB encrypted on MCU)**.
+   - `sub=13 (obd2Dtcs)`: 534B, **`enc=1` (32 AES-128-ECB blocks, 5 unique; zero-pad block `2fcabc3ca83eedc1a2f33039862caf56`)**.
+   - `sub=15 (obd2VehicleInfo)`: 594B, **`enc=1` (35 AES-128-ECB blocks, 7 unique; identical zero-pad block)**.
+
+These encrypted HHT report blocks are designed solely for cloud upload through RepairSolutions2; RS2 does not decrypt HHT report payloads locally on the phone.
+
 ```bash
-innova-bridge ble-probe 8C:CE:4E:BC:D4:86 --log-packets captures/5310-probe.jsonl
-```
-That safely tests `0xE7`, `0xE5`, `0xE1`, `0x81`, `0x40`, and `0x41` on the bench and reveals immediately which commands the 5310 handheld firmware implements vs. returns `NACK (ERROR_MSG_NOT_SUPPORTED)`. If `0x41`/`0x42`/`0x46` are accepted when plugged into the vehicle, run:
-```bash
-innova-bridge ble-live 8C:CE:4E:BC:D4:86 --pids 0D,0C,05,5B,42 --interval-ms 500 --duration 15
+# Reproduce HHT notification capture on the 5310:
+innova-bridge ble-hht-pull 8C:CE:4E:BC:D4:86 --duration 10 --log-packets captures/5310-hht.jsonl
 ```

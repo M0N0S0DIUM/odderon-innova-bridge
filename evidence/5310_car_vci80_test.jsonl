@@ -1,0 +1,13 @@
+{"ts_epoch_ms": 1796603217076, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ade1010190", "note": "GetNewToolSetting(true)"}
+{"ts_epoch_ms": 1796603217163, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dae220005631382e30342e303300000000000000", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603217165, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "5631382e30342e3131000000ffffffff9b", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603218769, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad800b0400000065000000020001a4", "note": "Vci80.ToolGetEcuVoltage [2,0,1]"}
+{"ts_epoch_ms": 1796603218873, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd810200c10021", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603220477, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad800b0400000065000000030000a4", "note": "Vci80.Obd2QueryProtocol [3,0,0]"}
+{"ts_epoch_ms": 1796603220539, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd810200c10021", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603222142, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad800b0400000065000000030003a7", "note": "Vci80.Obd2LinkVin [3,0,3]"}
+{"ts_epoch_ms": 1796603222203, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd810200c10021", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603223807, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad800b0400000065000000030008ac", "note": "Vci80.LiveData? [3,0,8]"}
+{"ts_epoch_ms": 1796603223869, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd810200c10021", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603225473, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad5a01040c", "note": "DataLogging.GetLog (0x5A sub 4)"}
+{"ts_epoch_ms": 1796603225533, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd5b0200c100fb", "note": "vci_fragment"}

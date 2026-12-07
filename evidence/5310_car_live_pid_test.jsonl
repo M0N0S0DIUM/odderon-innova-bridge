@@ -1,0 +1,14 @@
+{"ts_epoch_ms": 1796603152320, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad4300f0", "note": "DEREGISTER_PIDS"}
+{"ts_epoch_ms": 1796603152408, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd440200c100e4", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603153612, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad42063200010c0d0546", "note": "REGISTER_PIDS(500ms,enable,[0C,0D,05])"}
+{"ts_epoch_ms": 1796603153668, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd430200c100e3", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603155272, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad4500f2", "note": "GET_REGISTERED_PID"}
+{"ts_epoch_ms": 1796603155378, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd460200c100e6", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603158184, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad460101f5", "note": "START_STREAM"}
+{"ts_epoch_ms": 1796603158303, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd470200c100e7", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603161911, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad460100f4", "note": "STOP_STREAM"}
+{"ts_epoch_ms": 1796603161994, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd470200c100e7", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603163198, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad4300f0", "note": "DEREGISTER_PIDS"}
+{"ts_epoch_ms": 1796603163253, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd440200c100e4", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796603164457, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "adce04ff0100007f", "note": "RegisterNotificationQFree(0x1FF)"}
+{"ts_epoch_ms": 1796603164514, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "ddcf0200c1006f", "note": "vci_fragment"}

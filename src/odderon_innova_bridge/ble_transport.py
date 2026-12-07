@@ -26,10 +26,13 @@ from .catalog import (
     BLE_WRITE_CHAR_UUID,
 )
 from .vci_protocol import (
+    HHT_NOTIFY_FLAG_VEHICLE_DATA,
     VciFrame,
     VciReadOnlyCommand,
     VciStreamAssembler,
+    build_hht_register_payload,
     build_register_pids_payload,
+    decode_hht_notification,
     decode_mode01_value,
     encode_vci_request,
     parse_live_pid_payload,
@@ -484,4 +487,38 @@ async def stream_ble_live_pids(
         "stream_start_reply": start_reply.to_dict(),
         "sample_count": len(samples_out),
         "samples": samples_out,
+    }
+
+
+async def pull_hht_notifications(
+    address: str,
+    duration_s: float = 10.0,
+    bit_flags: int = HHT_NOTIFY_FLAG_VEHICLE_DATA,
+    logger: PacketLogger | None = None,
+) -> dict[str, Any]:
+    """Register for Handheld Tool (HHT) vehicle data push notifications (0xCE) and decode 0xDA 0xC1 blocks."""
+    notifications: list[dict[str, Any]] = []
+    async with VciBleSession(address, logger=logger) as sess:
+        reg_payload = build_hht_register_payload(bit_flags)
+        reg_reply = await sess.send_command(
+            VciReadOnlyCommand.REGISTER_NOTIFICATION_QFREE,
+            reg_payload,
+            timeout_s=5.0,
+        )
+        end_time = asyncio.get_running_loop().time() + duration_s
+        while asyncio.get_running_loop().time() < end_time:
+            frame = await sess.next_stream_frame(timeout_s=0.5)
+            if frame is None:
+                continue
+            decoded = decode_hht_notification(frame)
+            if decoded is not None:
+                notifications.append(decoded)
+            else:
+                notifications.append({"raw_frame": frame.to_dict()})
+    return {
+        "address": address,
+        "bit_flags": f"0x{bit_flags:08x}",
+        "register_reply": reg_reply.to_dict(),
+        "notification_count": len(notifications),
+        "notifications": notifications,
     }

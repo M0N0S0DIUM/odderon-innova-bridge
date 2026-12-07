@@ -37,6 +37,7 @@ class VciReadOnlyCommand(IntEnum):
     POLL = 0x44
     READ_REGISTERED_PIDS = 0x45
     STREAM = 0x46
+    START_VEHICLE_DISCOVERY = 0x48
     GET_IM_READINESS = 0x4B
     GET_OEM_SUPPORTED_PIDS = 0x61
     GET_OEM_PID_DATA = 0x62
@@ -44,9 +45,34 @@ class VciReadOnlyCommand(IntEnum):
     GET_OEM_DTC = 0x71
     GET_VEHICLE_V5_DATA = 0x80
     GET_STORED_VEHICLES = 0x81
+    REGISTER_NOTIFICATION_QFREE = 0xCE
     GET_TOOL_SETTINGS = 0xE1
     GET_GUID = 0xE5
     GET_USB_PRODUCT_ID = 0xE7
+
+
+HHT_NOTIFY_FLAG_VEHICLE_DATA = 0x00000100
+
+HHT_EVENT_SUB_IDS: dict[int, str] = {
+    1: "vinProfile",
+    2: "guidAndVin",
+    4: "obd2LiveDataPidSupported",
+    5: "obd2LiveDataPidValue",
+    11: "odb2MonitorAndSupportedPid",
+    12: "obd2ReadableFreezeFrame",
+    13: "obd2Dtcs",
+    15: "obd2VehicleInfo",
+    16: "obd2RecordedLiveData",
+    20: "obd2ExtraData",
+    51: "oemModuleBuffer",
+    112: "obd2FreezeFrameRaw",
+    1004: "oemLiveDataPidValue",
+    1005: "oemLiveDataPidSupported",
+    5063: "readableVinProfile",
+    5064: "readableFreezeFrame",
+    5065: "readableObd2LiveData",
+    5068: "readableBatteryVoltage",
+}
 
 
 class VciStatusMarker(IntEnum):
@@ -313,3 +339,71 @@ def decode_mode01_value(pid: int, data: bytes) -> dict[str, Any]:
         raw_odo = int.from_bytes(data[:4], "big")
         out.update({"signal": "odometer", "value": raw_odo / 10.0, "unit": "km"})
     return out
+
+
+def build_hht_register_payload(bit_flags: int = HHT_NOTIFY_FLAG_VEHICLE_DATA) -> bytes:
+    """Build 4-byte LE bitmask for RegisterNotificationQFree (0xCE)."""
+    return int(bit_flags & 0xFFFFFFFF).to_bytes(4, "little")
+
+
+def decode_hht_notification(frame: VciFrame) -> dict[str, Any] | None:
+    """Decode an Innova Handheld Tool (HHT) 0xDA 0xC1 vehicle data notification frame.
+
+    Verified against RepairSolutions2 (ToolVehicleDataNotificationService) and live
+    captures from an Innova 5310 (CarScan31, 0x03E0) connected to a 2024 Honda Accord.
+    """
+    if frame.kind != "notify" or frame.response_id != NOTIFY_RESPONSE_ID or len(frame.payload) < 2:
+        return None
+    nid = frame.payload[0]
+    if nid == 0x11:  # eventData
+        status_code = frame.payload[1]
+        status_name = {0: "notReady", 1: "ready", 2: "transferCompleted"}.get(status_code, f"unknown_{status_code}")
+        return {"notification_type": "eventData", "status_code": status_code, "status": status_name}
+
+    if nid == 0x10 and len(frame.payload) >= 4:  # payloadData
+        sub_id = int.from_bytes(frame.payload[1:3], "little")
+        status_code = frame.payload[3]
+        status_name = {0: "complete", 1: "init", 2: "payload"}.get(status_code, f"unknown_{status_code}")
+        body = frame.payload[4:]
+        out: dict[str, Any] = {
+            "notification_type": "payloadData",
+            "event_sub_id": sub_id,
+            "event_sub_name": HHT_EVENT_SUB_IDS.get(sub_id, f"sub_{sub_id}"),
+            "status_code": status_code,
+            "status": status_name,
+            "data_len": len(body),
+        }
+        if status_code == 1 and len(body) >= 4:
+            out["announced_crc32_hex"] = body[:4].hex()
+        elif status_code == 2 and len(body) >= 21:
+            total_len = int.from_bytes(body[0:4], "little")
+            version = body[4]
+            inner_len = int.from_bytes(body[5:9], "little")
+            record_type = int.from_bytes(body[9:13], "little")
+            encrypted_flag = int.from_bytes(body[17:21], "little")
+            inner = body[21:]
+            out.update(
+                {
+                    "total_len": total_len,
+                    "version": version,
+                    "inner_len": inner_len,
+                    "record_type": record_type,
+                    "encrypted": bool(encrypted_flag),
+                    "inner_bytes": len(inner),
+                }
+            )
+            if not encrypted_flag:
+                text = inner.decode("ascii", errors="replace").rstrip("\x00")
+                out["plaintext_ascii"] = text
+                if sub_id == 2:  # guidAndVin
+                    out["guid"] = text[:36] if len(text) >= 36 else text
+                    if len(text) >= 53:
+                        out["vin"] = text[36:53]
+            else:
+                blocks = [inner[i : i + 16].hex() for i in range(0, len(inner) - (len(inner) % 16), 16)]
+                out["aes16_block_count"] = len(blocks)
+                out["aes16_unique_blocks"] = len(set(blocks))
+                out["payload_hex"] = body.hex()
+        return out
+
+    return None
