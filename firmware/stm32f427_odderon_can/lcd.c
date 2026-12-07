@@ -17,6 +17,15 @@
 
 #define RCC_AHB1ENR (*(volatile uint32_t *)0x40023830UL)
 #define RCC_AHB3ENR (*(volatile uint32_t *)0x40023838UL)
+#define RCC_APB1ENR (*(volatile uint32_t *)0x40023840UL)
+
+#define TIM3_CR1    (*(volatile uint32_t *)0x40000400UL)
+#define TIM3_CCMR1  (*(volatile uint32_t *)0x40000418UL)
+#define TIM3_CCER   (*(volatile uint32_t *)0x40000420UL)
+#define TIM3_PSC    (*(volatile uint32_t *)0x40000428UL)
+#define TIM3_ARR    (*(volatile uint32_t *)0x4000042CUL)
+#define TIM3_CCR2   (*(volatile uint32_t *)0x40000438UL)
+#define TIM3_EGR    (*(volatile uint32_t *)0x40000414UL)
 
 typedef struct {
     volatile uint32_t MODER, OTYPER, OSPEEDR, PUPDR, IDR, ODR, BSRR, LCKR, AFR[2];
@@ -129,7 +138,17 @@ void lcd_hw_init(void) {
     FMC_BCR3 = (1UL << 12) | (1UL << 0);
     FMC_BTR3 = (2UL << 16) | (8UL << 8) | 3UL;
 
-    lcd_pin_out(GPIOC_L, 7, 1); /* Backlight ON */
+    /* Backlight via TIM3_CH2 PWM on PC7 (AF2, ~20 kHz, 70% duty — matches stock & reduces USB-only draw) */
+    RCC_APB1ENR |= (1UL << 1); /* TIM3EN */
+    GPIOC_L->MODER  = (GPIOC_L->MODER  & ~(3UL << 14)) | (2UL << 14);
+    GPIOC_L->AFR[0] = (GPIOC_L->AFR[0] & ~(0xFUL << 28)) | (2UL << 28);
+    TIM3_PSC   = 41U;          /* 84 MHz / 42 = 2 MHz */
+    TIM3_ARR   = 99U;          /* 2 MHz / 100 = 20 kHz */
+    TIM3_CCR2  = 70U;          /* 70% brightness */
+    TIM3_CCMR1 = (6UL << 12) | (1UL << 11); /* CH2 PWM mode 1 + preload */
+    TIM3_CCER  = (1UL << 4);   /* CC2E */
+    TIM3_EGR   = 1U;
+    TIM3_CR1   = (1UL << 7) | 1U; /* ARPE | CEN */
     lcd_delay_ms(10);
 }
 
