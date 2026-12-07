@@ -19,6 +19,7 @@
  */
 
 #include "usb_cdc.h"
+#include "lcd.h"
 
 /* ---- STM32F427 Register Definitions (RM0090) ---- */
 #define PWR_CR          (*(volatile uint32_t *)0x40007000UL)
@@ -97,6 +98,10 @@ static uint32_t g_tx_frames = 0;
 static uint32_t g_tx_blocked = 0;
 static uint16_t g_u6_regs[8];
 static uint16_t g_u6_status = 0;
+static uint32_t g_last_rx_id = 0;
+static int      g_last_rx_ext = 0;
+static uint8_t  g_last_rx_data[8];
+static uint8_t  g_last_rx_dlc = 0;
 
 static void gpio_set_mode(GPIO_TypeDef *g, uint32_t pin, uint32_t mode) {
     g->MODER = (g->MODER & ~(3UL << (pin * 2U))) | (mode << (pin * 2U));
@@ -295,7 +300,7 @@ static int hex_nibble(char c) {
 static void emit_status_json(void) {
     g_u6_status = u6_read_reg(0x0B);
     for (uint8_t r = 0; r < 8; r++) g_u6_regs[r] = u6_read_reg(r);
-    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.2\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
+    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.3\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
     usb_cdc_puts(g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly"));
     usb_cdc_puts("\",\"bitrate\":");
     usb_cdc_puts(g_can_bitrate == 250000U ? "250000" : "500000");
@@ -416,6 +421,21 @@ static void handle_slcan_line(const char *s, int len) {
         run_loopback_selftest();
     } else if (c == 'D') {
         run_u6_discovery();
+    } else if (c == 'I') {
+        lcd_probe_report();
+    } else if (c == 'G' && len >= 4) {
+        /* Live LCD orientation/inversion tuning: G<madctl_hex2><0|1> */
+        int m1 = hex_nibble(s[1]), m0 = hex_nibble(s[2]);
+        int inv = (s[3] == '1') ? 1 : 0;
+        if (m1 >= 0 && m0 >= 0) {
+            lcd_set_madctl((uint8_t)((m1 << 4) | m0), inv);
+            lcd_draw_dashboard(g_can_open, g_can_bitrate, g_rx_frames, g_tx_frames,
+                               g_tx_blocked, CAN1_ESR, (uint8_t)(g_u6_status & 0xFFU),
+                               usb_cdc_is_configured());
+            usb_cdc_puts("LCD_OK\r\n");
+        } else {
+            usb_cdc_puts("\x07");
+        }
     } else if (c == '~' && len >= 5 && s[1] == 'B' && s[2] == 'O' && s[3] == 'O' && s[4] == 'T') {
         usb_cdc_puts("ENTERING_BOOTLOADER\r\n");
         usb_cdc_flush();
@@ -439,7 +459,6 @@ static void poll_can1_rx(void) {
         CAN1_RF0R |= (1UL << 5); /* Release FIFO 0 */
         g_rx_frames++;
 
-        if (!usb_cdc_is_configured() || !g_can_open) continue;
         int ext = (rir >> 2) & 1;
         uint32_t id = ext ? (rir >> 3) : (rir >> 21);
         uint8_t dlc = (uint8_t)(rdt & 0xFU);
@@ -450,6 +469,12 @@ static void poll_can1_rx(void) {
             (uint8_t)(rdh & 0xFF), (uint8_t)((rdh >> 8) & 0xFF),
             (uint8_t)((rdh >> 16) & 0xFF), (uint8_t)((rdh >> 24) & 0xFF)
         };
+        g_last_rx_id = id;
+        g_last_rx_ext = ext;
+        g_last_rx_dlc = dlc;
+        for (uint8_t i = 0; i < 8; i++) g_last_rx_data[i] = d[i];
+
+        if (!usb_cdc_is_configured() || !g_can_open) continue;
         usb_cdc_puts(ext ? "T" : "t");
         put_hex(id, ext ? 8 : 3);
         put_hex(dlc, 1);
@@ -494,17 +519,30 @@ int main(void) {
     gpio_set_mode(GPIOA, 12, 2); gpio_set_af(GPIOA, 12, 9); GPIOA->OSPEEDR |= (2UL << 24);
     GPIOA->PUPDR = (GPIOA->PUPDR & ~(0xFUL << 22)) | (0x5UL << 22);
 
-    /* Wake U6 into HS-CAN (OBD-II pins 6 & 14) and bring up USB-C CDC */
+    /* Wake U6 into HS-CAN (OBD-II pins 6 & 14), init LCD FMC + Odderon UI, and bring up USB-C CDC */
     u6_init_hscan();
+    lcd_hw_init();
+    lcd_init_display();
+    lcd_draw_dashboard(g_can_open, g_can_bitrate, g_rx_frames, g_tx_frames,
+                       g_tx_blocked, CAN1_ESR, (uint8_t)(g_u6_status & 0xFFU), 0);
     usb_cdc_init();
 
     char cmd_buf[48];
     int cmd_len = 0;
+    uint32_t last_lcd_ms = 0;
 
     while (1) {
         if (SYST_CSR & (1UL << 16)) g_ms++;
         usb_cdc_poll();
         poll_can1_rx();
+
+        if ((g_ms - last_lcd_ms) >= 150U) {
+            last_lcd_ms = g_ms;
+            lcd_update_live(g_can_open, g_can_bitrate, g_rx_frames, g_tx_frames,
+                            g_tx_blocked, CAN1_ESR, usb_cdc_is_configured(),
+                            g_last_rx_id, g_last_rx_ext, g_last_rx_data, g_last_rx_dlc,
+                            g_ms);
+        }
 
         uint8_t ch;
         while (usb_cdc_read_byte(&ch)) {

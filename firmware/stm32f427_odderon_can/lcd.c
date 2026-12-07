@@ -1,0 +1,518 @@
+/* 8-bit 8080 Parallel TFT LCD Driver & Odderon Live Dashboard
+ * over STM32F427 FMC Bank 1 Subbank 3 (NE3) for Innova 5310.
+ *
+ * Verified Stock Hardware Pinout (3100RS_3150RS_5310_5410_5034_REVC):
+ *   - FMC_D0..D7 : PD14, PD15, PD0, PD1, PE7, PE8, PE9, PE10 (AF12)
+ *   - FMC_NOE    : PD4  (AF12)
+ *   - FMC_NWE    : PD5  (AF12)
+ *   - FMC_NE3    : PG10 (AF12) -> Bank 1 Subbank 3 @ 0x68000000
+ *   - FMC_A0     : PF0  (AF12) -> RS / D/C (CMD = 0x68000000, DATA = 0x68000001)
+ *   - FMC_NCE2   : PD7  (kept HIGH so NAND U5 stays deselected)
+ *   - Backlight  : PC7  (HIGH)
+ *   - Controller : MIPI-DCS 320x240 RGB565 (RDID1=0xE3, RDDST=0x00610000)
+ */
+
+#include "lcd.h"
+
+#define RCC_AHB1ENR (*(volatile uint32_t *)0x40023830UL)
+#define RCC_AHB3ENR (*(volatile uint32_t *)0x40023838UL)
+
+typedef struct {
+    volatile uint32_t MODER, OTYPER, OSPEEDR, PUPDR, IDR, ODR, BSRR, LCKR, AFR[2];
+} LCD_GPIO_t;
+
+#define GPIOC_L ((LCD_GPIO_t *)0x40020800UL)
+#define GPIOD_L ((LCD_GPIO_t *)0x40020C00UL)
+#define GPIOE_L ((LCD_GPIO_t *)0x40021000UL)
+#define GPIOF_L ((LCD_GPIO_t *)0x40021400UL)
+#define GPIOG_L ((LCD_GPIO_t *)0x40021800UL)
+
+#define FMC_BCR3 (*(volatile uint32_t *)0xA0000010UL)
+#define FMC_BTR3 (*(volatile uint32_t *)0xA0000014UL)
+
+#define LCD_CMD  (*(volatile uint8_t *)0x68000000UL)
+#define LCD_DAT  (*(volatile uint8_t *)0x68000001UL)
+
+/* Odderon Lab RGB565 Color Palette */
+#define RGB565(r, g, b) ((uint16_t)((((r) & 0xF8U) << 8) | (((g) & 0xFCU) << 3) | (((b) & 0xF8U) >> 3)))
+#define COL_BG          RGB565(16, 19, 24)     /* #101318 deep obsidian */
+#define COL_HEADER      RGB565(22, 27, 35)     /* #161B23 header bar */
+#define COL_CARD        RGB565(26, 32, 41)     /* #1A2029 card surface */
+#define COL_BORDER      RGB565(46, 56, 70)     /* #2E3846 subtle border */
+#define COL_GREEN       RGB565(52, 211, 153)   /* #34D399 Odderon emerald */
+#define COL_GREEN_DIM   RGB565(20, 83, 61)     /* #14533D emerald pill bg */
+#define COL_CYAN        RGB565(56, 189, 248)   /* #38BDF8 telemetry cyan */
+#define COL_AMBER       RGB565(251, 191, 36)   /* #FBBF24 caution amber */
+#define COL_RED         RGB565(248, 113, 113)  /* #F87171 blocked/alert */
+#define COL_WHITE       RGB565(244, 247, 250)  /* #F4F7FA crisp white */
+#define COL_MUTED       RGB565(138, 152, 172)  /* #8A98AC label slate */
+
+static uint16_t g_lcd_w = 320;
+static uint16_t g_lcd_h = 240;
+
+/* Cached last-rendered values to eliminate flicker */
+static int      g_prev_mode = -1;
+static uint32_t g_prev_bitrate = 0;
+static uint32_t g_prev_rx = 0xFFFFFFFFUL;
+static uint32_t g_prev_tx = 0xFFFFFFFFUL;
+static uint32_t g_prev_blk = 0xFFFFFFFFUL;
+static uint32_t g_prev_esr = 0xFFFFFFFFUL;
+static int      g_prev_usb = -1;
+static uint32_t g_prev_id = 0xFFFFFFFFUL;
+static uint8_t  g_prev_hb = 0xFF;
+
+static void lcd_delay_ms(volatile uint32_t ms) {
+    while (ms--) {
+        for (volatile uint32_t i = 0; i < 42000U; i++) __asm__ volatile("nop");
+    }
+}
+
+static void lcd_pin_af12(LCD_GPIO_t *g, uint32_t pin) {
+    g->MODER   = (g->MODER   & ~(3UL << (pin * 2U))) | (2UL << (pin * 2U));
+    g->OSPEEDR = (g->OSPEEDR & ~(3UL << (pin * 2U))) | (3UL << (pin * 2U));
+    uint32_t idx = pin >> 3;
+    uint32_t sh  = (pin & 7U) * 4U;
+    g->AFR[idx] = (g->AFR[idx] & ~(0xFUL << sh)) | (12UL << sh);
+}
+
+static void lcd_pin_out(LCD_GPIO_t *g, uint32_t pin, int val) {
+    g->BSRR  = val ? (1UL << pin) : (1UL << (pin + 16U));
+    g->MODER = (g->MODER & ~(3UL << (pin * 2U))) | (1UL << (pin * 2U));
+}
+
+static inline void lcd_cmd(uint8_t c) {
+    LCD_CMD = c;
+    __asm__ volatile("dsb");
+}
+
+static inline void lcd_dat(uint8_t d) {
+    LCD_DAT = d;
+    __asm__ volatile("dsb");
+}
+
+static inline uint8_t lcd_rd(void) {
+    __asm__ volatile("dsb");
+    return LCD_DAT;
+}
+
+static void put_hex2(uint8_t v) {
+    static const char H[] = "0123456789ABCDEF";
+    char b[2] = { H[v >> 4], H[v & 0xF] };
+    usb_cdc_write((const uint8_t *)b, 2);
+}
+
+void lcd_hw_init(void) {
+    RCC_AHB1ENR |= 0x7FUL;
+    RCC_AHB3ENR |= (1UL << 0); /* FMCEN */
+
+    /* Keep NAND chip-select PD7 HIGH so U5 never contends on D0..D7 */
+    lcd_pin_out(GPIOD_L, 7, 1);
+
+    /* Configure 8-bit FMC bus pins -> AF12 */
+    lcd_pin_af12(GPIOD_L, 0);  /* D2 */
+    lcd_pin_af12(GPIOD_L, 1);  /* D3 */
+    lcd_pin_af12(GPIOD_L, 4);  /* NOE (/RD) */
+    lcd_pin_af12(GPIOD_L, 5);  /* NWE (/WR) */
+    lcd_pin_af12(GPIOD_L, 14); /* D0 */
+    lcd_pin_af12(GPIOD_L, 15); /* D1 */
+    lcd_pin_af12(GPIOE_L, 7);  /* D4 */
+    lcd_pin_af12(GPIOE_L, 8);  /* D5 */
+    lcd_pin_af12(GPIOE_L, 9);  /* D6 */
+    lcd_pin_af12(GPIOE_L, 10); /* D7 */
+    lcd_pin_af12(GPIOF_L, 0);  /* A0 (RS / D/C) */
+    lcd_pin_af12(GPIOG_L, 10); /* NE3 (/CS) */
+
+    /* FMC Bank 1 Subbank 3: SRAM, 8-bit (MWID=00), WREN=1, MBKEN=1 */
+    FMC_BCR3 = (1UL << 12) | (1UL << 0);
+    /* Fast, reliable timing at 168 MHz: ADDSET=3 (~18ns), DATAST=8 (~48ns), BUSTURN=2 */
+    FMC_BTR3 = (2UL << 16) | (8UL << 8) | 3UL;
+
+    /* Turn LCD backlight ON (PC7 = HIGH) */
+    lcd_pin_out(GPIOC_L, 7, 1);
+    lcd_delay_ms(10);
+}
+
+static void probe_reg(const char *name, uint8_t reg, int count) {
+    usb_cdc_puts(name);
+    usb_cdc_puts("=");
+    lcd_cmd(reg);
+    for (int i = 0; i < count; i++) {
+        put_hex2(lcd_rd());
+        if (i + 1 < count) usb_cdc_puts(" ");
+    }
+    usb_cdc_puts("\r\n");
+}
+
+void lcd_probe_report(void) {
+    /* Slow down timing slightly for read reliability during probe */
+    FMC_BTR3 = (4UL << 16) | (18UL << 8) | 6UL;
+    probe_reg("ID_04", 0x04, 4);
+    probe_reg("ID_09", 0x09, 5);
+    probe_reg("ID_0A", 0x0A, 2);
+    probe_reg("ID_0B", 0x0B, 2);
+    probe_reg("ID_0C", 0x0C, 2);
+    FMC_BTR3 = (2UL << 16) | (8UL << 8) | 3UL;
+}
+
+/* ---- Drawing Primitives ---- */
+static void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
+    lcd_cmd(0x2A);
+    lcd_dat((uint8_t)(x0 >> 8)); lcd_dat((uint8_t)(x0 & 0xFF));
+    lcd_dat((uint8_t)(x1 >> 8)); lcd_dat((uint8_t)(x1 & 0xFF));
+    lcd_cmd(0x2B);
+    lcd_dat((uint8_t)(y0 >> 8)); lcd_dat((uint8_t)(y0 & 0xFF));
+    lcd_dat((uint8_t)(y1 >> 8)); lcd_dat((uint8_t)(y1 & 0xFF));
+    lcd_cmd(0x2C);
+}
+
+static void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color) {
+    if (w == 0 || h == 0 || x >= g_lcd_w || y >= g_lcd_h) return;
+    if (x + w > g_lcd_w) w = g_lcd_w - x;
+    if (y + h > g_lcd_h) h = g_lcd_h - y;
+    lcd_set_window(x, y, (uint16_t)(x + w - 1U), (uint16_t)(y + h - 1U));
+    uint8_t hi = (uint8_t)(color >> 8);
+    uint8_t lo = (uint8_t)(color & 0xFF);
+    uint32_t n = (uint32_t)w * (uint32_t)h;
+    while (n--) {
+        LCD_DAT = hi;
+        LCD_DAT = lo;
+    }
+}
+
+static void lcd_draw_box(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t fill, uint16_t border) {
+    lcd_fill_rect(x, y, w, h, fill);
+    lcd_fill_rect(x, y, w, 1, border);
+    lcd_fill_rect(x, (uint16_t)(y + h - 1U), w, 1, border);
+    lcd_fill_rect(x, y, 1, h, border);
+    lcd_fill_rect((uint16_t)(x + w - 1U), y, 1, h, border);
+}
+
+/* Crisp 5x7 ASCII bitmap font (ASCII 32..95: space through uppercase & punctuation) */
+static const uint8_t FONT5X7[64][5] = {
+    {0x00,0x00,0x00,0x00,0x00}, /* ' ' */
+    {0x00,0x00,0x5F,0x00,0x00}, /* '!' */
+    {0x00,0x07,0x00,0x07,0x00}, /* '"' */
+    {0x14,0x7F,0x14,0x7F,0x14}, /* '#' */
+    {0x24,0x2A,0x7F,0x2A,0x12}, /* '$' */
+    {0x23,0x13,0x08,0x64,0x62}, /* '%' */
+    {0x36,0x49,0x55,0x22,0x50}, /* '&' */
+    {0x00,0x05,0x03,0x00,0x00}, /* ''' */
+    {0x00,0x1C,0x22,0x41,0x00}, /* '(' */
+    {0x00,0x41,0x22,0x1C,0x00}, /* ')' */
+    {0x14,0x08,0x3E,0x08,0x14}, /* '*' */
+    {0x08,0x08,0x3E,0x08,0x08}, /* '+' */
+    {0x00,0x50,0x30,0x00,0x00}, /* ',' */
+    {0x08,0x08,0x08,0x08,0x08}, /* '-' */
+    {0x00,0x60,0x60,0x00,0x00}, /* '.' */
+    {0x20,0x10,0x08,0x04,0x02}, /* '/' */
+    {0x3E,0x51,0x49,0x45,0x3E}, /* '0' */
+    {0x00,0x42,0x7F,0x40,0x00}, /* '1' */
+    {0x42,0x61,0x51,0x49,0x46}, /* '2' */
+    {0x21,0x41,0x45,0x4B,0x31}, /* '3' */
+    {0x18,0x14,0x12,0x7F,0x10}, /* '4' */
+    {0x27,0x45,0x45,0x45,0x39}, /* '5' */
+    {0x3C,0x4A,0x49,0x49,0x30}, /* '6' */
+    {0x01,0x71,0x09,0x05,0x03}, /* '7' */
+    {0x36,0x49,0x49,0x49,0x36}, /* '8' */
+    {0x06,0x49,0x49,0x29,0x1E}, /* '9' */
+    {0x00,0x36,0x36,0x00,0x00}, /* ':' */
+    {0x00,0x56,0x36,0x00,0x00}, /* ';' */
+    {0x08,0x14,0x22,0x41,0x00}, /* '<' */
+    {0x14,0x14,0x14,0x14,0x14}, /* '=' */
+    {0x00,0x41,0x22,0x14,0x08}, /* '>' */
+    {0x02,0x01,0x51,0x09,0x06}, /* '?' */
+    {0x32,0x49,0x79,0x41,0x3E}, /* '@' */
+    {0x7E,0x11,0x11,0x11,0x7E}, /* 'A' */
+    {0x7F,0x49,0x49,0x49,0x36}, /* 'B' */
+    {0x3E,0x41,0x41,0x41,0x22}, /* 'C' */
+    {0x7F,0x41,0x41,0x22,0x1C}, /* 'D' */
+    {0x7F,0x49,0x49,0x49,0x41}, /* 'E' */
+    {0x7F,0x09,0x09,0x09,0x01}, /* 'F' */
+    {0x3E,0x41,0x49,0x49,0x7A}, /* 'G' */
+    {0x7F,0x08,0x08,0x08,0x7F}, /* 'H' */
+    {0x00,0x41,0x7F,0x41,0x00}, /* 'I' */
+    {0x20,0x40,0x41,0x3F,0x01}, /* 'J' */
+    {0x7F,0x08,0x14,0x22,0x41}, /* 'K' */
+    {0x7F,0x40,0x40,0x40,0x40}, /* 'L' */
+    {0x7F,0x02,0x0C,0x02,0x7F}, /* 'M' */
+    {0x7F,0x04,0x08,0x10,0x7F}, /* 'N' */
+    {0x3E,0x41,0x41,0x41,0x3E}, /* 'O' */
+    {0x7F,0x09,0x09,0x09,0x06}, /* 'P' */
+    {0x3E,0x41,0x51,0x21,0x5E}, /* 'Q' */
+    {0x7F,0x09,0x19,0x29,0x46}, /* 'R' */
+    {0x46,0x49,0x49,0x49,0x31}, /* 'S' */
+    {0x01,0x01,0x7F,0x01,0x01}, /* 'T' */
+    {0x3F,0x40,0x40,0x40,0x3F}, /* 'U' */
+    {0x1F,0x20,0x40,0x20,0x1F}, /* 'V' */
+    {0x3F,0x40,0x38,0x40,0x3F}, /* 'W' */
+    {0x63,0x14,0x08,0x14,0x63}, /* 'X' */
+    {0x07,0x08,0x70,0x08,0x07}, /* 'Y' */
+    {0x61,0x51,0x49,0x45,0x43}, /* 'Z' */
+    {0x00,0x7F,0x41,0x41,0x00}, /* '[' */
+    {0x02,0x04,0x08,0x10,0x20}, /* '\' */
+    {0x00,0x41,0x41,0x7F,0x00}, /* ']' */
+    {0x04,0x02,0x01,0x02,0x04}, /* '^' */
+    {0x40,0x40,0x40,0x40,0x40}, /* '_' */
+};
+
+static void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale) {
+    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    if (c < 32 || c > 95) c = '?';
+    const uint8_t *glyph = FONT5X7[c - 32];
+    uint16_t cw = (uint16_t)(6U * scale);
+    uint16_t ch = (uint16_t)(7U * scale);
+    if (x + cw > g_lcd_w || y + ch > g_lcd_h) return;
+
+    lcd_set_window(x, y, (uint16_t)(x + cw - 1U), (uint16_t)(y + ch - 1U));
+    uint8_t fhi = (uint8_t)(fg >> 8), flo = (uint8_t)(fg & 0xFF);
+    uint8_t bhi = (uint8_t)(bg >> 8), blo = (uint8_t)(bg & 0xFF);
+    for (uint8_t row = 0; row < 7U; row++) {
+        for (uint8_t sy = 0; sy < scale; sy++) {
+            for (uint8_t col = 0; col < 6U; col++) {
+                int on = (col < 5U) && ((glyph[col] >> row) & 1U);
+                uint8_t hi = on ? fhi : bhi;
+                uint8_t lo = on ? flo : blo;
+                for (uint8_t sx = 0; sx < scale; sx++) {
+                    LCD_DAT = hi;
+                    LCD_DAT = lo;
+                }
+            }
+        }
+    }
+}
+
+static void lcd_draw_str(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg, uint8_t scale) {
+    while (*s) {
+        lcd_draw_char(x, y, *s++, fg, bg, scale);
+        x = (uint16_t)(x + 6U * scale);
+    }
+}
+
+static void fmt_u32_dec(uint32_t v, char *buf, int min_digits) {
+    char tmp[12];
+    int n = 0;
+    if (v == 0) tmp[n++] = '0';
+    while (v > 0 && n < 10) {
+        tmp[n++] = (char)('0' + (v % 10U));
+        v /= 10U;
+    }
+    while (n < min_digits) tmp[n++] = '0';
+    int p = 0;
+    while (n > 0) buf[p++] = tmp[--n];
+    buf[p] = '\0';
+}
+
+static void fmt_u32_hex(uint32_t v, char *buf, int digits) {
+    static const char H[] = "0123456789ABCDEF";
+    for (int i = digits - 1; i >= 0; i--) {
+        buf[i] = H[v & 0xFU];
+        v >>= 4;
+    }
+    buf[digits] = '\0';
+}
+
+void lcd_set_madctl(uint8_t madctl, int invert) {
+    lcd_cmd(0x36);
+    lcd_dat(madctl);
+    lcd_cmd(invert ? 0x21 : 0x20);
+    /* Bit 5 (MV) swaps width/height */
+    if (madctl & 0x20U) {
+        g_lcd_w = 320; g_lcd_h = 240;
+    } else {
+        g_lcd_w = 240; g_lcd_h = 320;
+    }
+}
+
+void lcd_init_display(void) {
+    /* Standard MIPI-DCS init (compatible with ILI9341 / ST7789 / GC9306) */
+    lcd_cmd(0x01); /* SWRESET */
+    lcd_delay_ms(120);
+
+    lcd_cmd(0x11); /* SLPOUT */
+    lcd_delay_ms(120);
+
+    lcd_cmd(0x3A); /* COLMOD: 16-bit RGB565 */
+    lcd_dat(0x55);
+
+    /* Landscape 320x240 (MV=1, BGR=1 -> 0x28); easy to tune via 'G' command if rotated */
+    lcd_set_madctl(0x28, 0);
+
+    lcd_cmd(0x13); /* NORON */
+    lcd_cmd(0x29); /* DISPON */
+    lcd_delay_ms(20);
+
+    lcd_fill_rect(0, 0, g_lcd_w, g_lcd_h, COL_BG);
+}
+
+void lcd_draw_dashboard(int can_mode, uint32_t bitrate, uint32_t rx_cnt, uint32_t tx_cnt,
+                        uint32_t blk_cnt, uint32_t esr, uint8_t u6_r0b, int usb_ok) {
+    g_prev_mode = -1;
+    g_prev_bitrate = 0;
+    g_prev_rx = 0xFFFFFFFFUL;
+    g_prev_tx = 0xFFFFFFFFUL;
+    g_prev_blk = 0xFFFFFFFFUL;
+    g_prev_esr = 0xFFFFFFFFUL;
+    g_prev_usb = -1;
+    g_prev_id = 0xFFFFFFFFUL;
+    g_prev_hb = 0xFF;
+
+    lcd_fill_rect(0, 0, g_lcd_w, g_lcd_h, COL_BG);
+
+    /* Top Header Bar */
+    lcd_fill_rect(0, 0, g_lcd_w, 34, COL_HEADER);
+    lcd_fill_rect(0, 34, g_lcd_w, 2, COL_GREEN);
+    lcd_draw_str(10, 10, "ODDERON", COL_WHITE, COL_HEADER, 2);
+    lcd_draw_str(100, 10, "5310", COL_GREEN, COL_HEADER, 2);
+    lcd_draw_str(160, 14, "CAN v0.3", COL_MUTED, COL_HEADER, 1);
+
+    /* Read-Only badge on top right */
+    lcd_draw_box((uint16_t)(g_lcd_w - 76), 7, 68, 20, COL_GREEN_DIM, COL_GREEN);
+    lcd_draw_str((uint16_t)(g_lcd_w - 69), 13, "READ-ONLY", COL_GREEN, COL_GREEN_DIM, 1);
+
+    /* 2x2 Telemetry Cards (320px wide -> 2 cards of 146px each) */
+    uint16_t cw = (g_lcd_w >= 300) ? 146 : 108;
+    uint16_t c2x = (uint16_t)(10 + cw + 8);
+
+    /* Card 1: CAN Bus Mode */
+    lcd_draw_box(10, 44, cw, 58, COL_CARD, COL_BORDER);
+    lcd_draw_str(18, 50, "CAN1 HS-CAN P6/14", COL_MUTED, COL_CARD, 1);
+
+    /* Card 2: Bridge Link & U6 ASIC */
+    lcd_draw_box(c2x, 44, cw, 58, COL_CARD, COL_BORDER);
+    lcd_draw_str((uint16_t)(c2x + 8), 50, "LINK & U6 ASIC", COL_MUTED, COL_CARD, 1);
+    char u6s[16] = "U6: 0x00 OK";
+    fmt_u32_hex(u6_r0b, &u6s[6], 2);
+    u6s[8] = ' '; u6s[9] = (u6_r0b == 0x0A) ? 'O' : '?';
+    u6s[10] = (u6_r0b == 0x0A) ? 'K' : '!'; u6s[11] = '\0';
+    lcd_draw_str((uint16_t)(c2x + 8), 86, u6s, (u6_r0b == 0x0A) ? COL_GREEN : COL_RED, COL_CARD, 1);
+
+    /* Card 3: RX Frames */
+    lcd_draw_box(10, 108, cw, 56, COL_CARD, COL_BORDER);
+    lcd_draw_str(18, 114, "RX FRAMES", COL_MUTED, COL_CARD, 1);
+
+    /* Card 4: TX & Blocked */
+    lcd_draw_box(c2x, 108, cw, 56, COL_CARD, COL_BORDER);
+    lcd_draw_str((uint16_t)(c2x + 8), 114, "OBD TX / BLOCKED", COL_MUTED, COL_CARD, 1);
+
+    /* Bottom Live Frame / Status Strip */
+    lcd_draw_box(10, 170, (uint16_t)(g_lcd_w - 20), 62, COL_CARD, COL_BORDER);
+    lcd_draw_str(18, 176, "LAST FRAME / LIVE OBD-II", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(18, 193, "WAITING FOR VEHICLE CAN...", COL_MUTED, COL_CARD, 1);
+
+    uint8_t z[8] = {0};
+    lcd_update_live(can_mode, bitrate, rx_cnt, tx_cnt, blk_cnt, esr, usb_ok, 0, 0, z, 0, 0);
+}
+
+void lcd_update_live(int can_mode, uint32_t bitrate, uint32_t rx_cnt, uint32_t tx_cnt,
+                     uint32_t blk_cnt, uint32_t esr, int usb_ok,
+                     uint32_t last_id, int last_ext, const uint8_t *last_data, uint8_t last_dlc,
+                     uint32_t ms) {
+    uint16_t cw = (g_lcd_w >= 300) ? 146 : 108;
+    uint16_t c2x = (uint16_t)(10 + cw + 8);
+
+    /* 1. Mode & Bitrate */
+    if (can_mode != g_prev_mode || bitrate != g_prev_bitrate) {
+        g_prev_mode = can_mode;
+        g_prev_bitrate = bitrate;
+        lcd_fill_rect(16, 62, (uint16_t)(cw - 12), 34, COL_CARD);
+        const char *mstr = (can_mode == 1) ? "LISTEN" : (can_mode == 2 ? "OBD-RO" : "STANDBY");
+        uint16_t mcol = (can_mode == 1) ? COL_CYAN : (can_mode == 2 ? COL_GREEN : COL_AMBER);
+        lcd_draw_str(18, 63, mstr, mcol, COL_CARD, 2);
+        lcd_draw_str(18, 86, (bitrate == 250000U) ? "250 KBPS" : "500 KBPS", COL_WHITE, COL_CARD, 1);
+    }
+
+    /* 2. USB status */
+    if (usb_ok != g_prev_usb) {
+        g_prev_usb = usb_ok;
+        lcd_fill_rect((uint16_t)(c2x + 6), 62, (uint16_t)(cw - 12), 20, COL_CARD);
+        lcd_draw_str((uint16_t)(c2x + 8), 64, usb_ok ? "USB READY" : "USB WAIT ",
+                     usb_ok ? COL_CYAN : COL_AMBER, COL_CARD, 2);
+    }
+
+    /* 3. RX Frame Counter */
+    if (rx_cnt != g_prev_rx) {
+        g_prev_rx = rx_cnt;
+        char buf[12];
+        fmt_u32_dec(rx_cnt, buf, 6);
+        lcd_fill_rect(16, 128, (uint16_t)(cw - 12), 28, COL_CARD);
+        lcd_draw_str(18, 130, buf, (rx_cnt > 0) ? COL_GREEN : COL_WHITE, COL_CARD, 2);
+    }
+
+    /* 4. TX & Blocked Counters */
+    if (tx_cnt != g_prev_tx || blk_cnt != g_prev_blk) {
+        g_prev_tx = tx_cnt;
+        g_prev_blk = blk_cnt;
+        char tbuf[12], bbuf[12];
+        fmt_u32_dec(tx_cnt, tbuf, 4);
+        fmt_u32_dec(blk_cnt, bbuf, 2);
+        lcd_fill_rect((uint16_t)(c2x + 6), 126, (uint16_t)(cw - 12), 34, COL_CARD);
+        lcd_draw_str((uint16_t)(c2x + 8), 128, "TX:", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str((uint16_t)(c2x + 30), 126, tbuf, COL_CYAN, COL_CARD, 2);
+        lcd_draw_str((uint16_t)(c2x + 8), 146, "BLK:", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str((uint16_t)(c2x + 36), 146, bbuf, (blk_cnt > 0) ? COL_RED : COL_GREEN, COL_CARD, 1);
+    }
+
+    /* 5. Last Frame + ESR */
+    if (last_dlc > 0 && (last_id != g_prev_id || rx_cnt != g_prev_rx)) {
+        g_prev_id = last_id;
+        lcd_fill_rect(16, 190, (uint16_t)(g_lcd_w - 32), 20, COL_CARD);
+        char line[48];
+        int p = 0;
+        if (last_ext) {
+            fmt_u32_hex(last_id, &line[p], 8); p += 8;
+        } else {
+            fmt_u32_hex(last_id, &line[p], 3); p += 3;
+        }
+        line[p++] = ' '; line[p++] = ':'; line[p++] = ' ';
+        for (uint8_t i = 0; i < last_dlc && i < 8; i++) {
+            fmt_u32_hex(last_data[i], &line[p], 2); p += 2;
+            line[p++] = ' ';
+        }
+        line[p] = '\0';
+        lcd_draw_str(18, 193, line, COL_WHITE, COL_CARD, 1);
+
+        /* Quick inline SAE J1979 Mode 01 decode for common PIDs */
+        if (last_dlc >= 4 && last_data[1] == 0x41) {
+            uint8_t pid = last_data[2];
+            char dec[36];
+            dec[0] = '\0';
+            if (pid == 0x0C && last_dlc >= 5) {
+                uint32_t rpm = (((uint32_t)last_data[3] << 8) | last_data[4]) >> 2;
+                dec[0]='R'; dec[1]='P'; dec[2]='M'; dec[3]=' ';
+                fmt_u32_dec(rpm, &dec[4], 1);
+            } else if (pid == 0x0D) {
+                dec[0]='K'; dec[1]='P'; dec[2]='H'; dec[3]=' ';
+                fmt_u32_dec(last_data[3], &dec[4], 1);
+            } else if (pid == 0x05) {
+                int c = (int)last_data[3] - 40;
+                dec[0]='E'; dec[1]='C'; dec[2]='T'; dec[3]=' ';
+                int idx = 4;
+                if (c < 0) { dec[idx++] = '-'; c = -c; }
+                fmt_u32_dec((uint32_t)c, &dec[idx], 1);
+            } else if (pid == 0x5B) {
+                uint32_t soc = ((uint32_t)last_data[3] * 100U) / 255U;
+                dec[0]='H'; dec[1]='V'; dec[2]=' '; dec[3]='S'; dec[4]='O'; dec[5]='C'; dec[6]=' ';
+                fmt_u32_dec(soc, &dec[7], 1);
+            }
+            if (dec[0]) {
+                lcd_fill_rect(16, 211, 140, 14, COL_CARD);
+                lcd_draw_str(18, 213, dec, COL_GREEN, COL_CARD, 1);
+            }
+        }
+    }
+
+    if (esr != g_prev_esr) {
+        g_prev_esr = esr;
+        char ebuf[16] = "ESR:00000000";
+        fmt_u32_hex(esr, &ebuf[4], 8);
+        lcd_draw_str((uint16_t)(g_lcd_w - 94), 213, ebuf,
+                     (esr == 0) ? COL_MUTED : COL_AMBER, COL_CARD, 1);
+    }
+
+    /* Live heartbeat dot in top bar */
+    uint8_t hb = (uint8_t)((ms / 500U) & 1U);
+    if (hb != g_prev_hb) {
+        g_prev_hb = hb;
+        lcd_fill_rect((uint16_t)(g_lcd_w - 90), 14, 6, 6, hb ? COL_GREEN : COL_BORDER);
+    }
+}
