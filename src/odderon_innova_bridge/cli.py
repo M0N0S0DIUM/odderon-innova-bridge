@@ -22,6 +22,7 @@ from .hid_protocol import decode_hid_report_descriptor
 from .mqtt_pub import publish_json
 from .slcan_bridge import (
     discover_obd_pids,
+    manage_5310_blackbox,
     poll_obd_mode01,
     query_can_status,
     read_ecu_info_uds22,
@@ -33,6 +34,7 @@ from .slcan_bridge import (
     run_live_tui,
     scan_all_systems_readonly,
     send_uds_command,
+    set_5310_backlight,
     set_5310_view,
     sniff_can_listen_only,
     stream_obd_mode01,
@@ -190,9 +192,19 @@ def build_parser() -> argparse.ArgumentParser:
     ctui.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
     ctui.add_argument("--port", help="Explicit /dev/ttyACMx path")
 
-    cv = sub.add_parser("can-view", help="Switch 5310 TFT LCD view (cluster/monitor/dtcs/wireless/service/graph/readiness/toggle)")
-    cv.add_argument("view", choices=["cluster", "monitor", "dtcs", "wireless", "service", "graph", "readiness", "toggle"])
+    cv = sub.add_parser("can-view", help="Switch 5310 TFT LCD view (cluster/monitor/dtcs/wireless/service/graph/readiness/menu/blackbox/toggle)")
+    cv.add_argument("view", choices=["cluster", "monitor", "dtcs", "wireless", "service", "graph", "readiness", "menu", "blackbox", "toggle"])
     cv.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cbl = sub.add_parser("can-backlight", help="Turn 5310 display/backlight on or off (Stealth Mode)")
+    cbl.add_argument("state", choices=["on", "off"])
+    cbl.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cbb = sub.add_parser("can-blackbox", help="Inspect, dump/export JSONL, or clear the 5310 896 KB Flash black-box logger")
+    cbb.add_argument("--dump", action="store_true", help="Print stored black-box records as JSON")
+    cbb.add_argument("--export", help="Export all stored black-box records to a JSONL file")
+    cbb.add_argument("--clear", action="store_true", help="Erase all Bank-2 black-box sectors")
+    cbb.add_argument("--port", help="Explicit /dev/ttyACMx path")
     return p
 
 
@@ -449,6 +461,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "can-view":
         _emit(set_5310_view(args.view, port=args.port))
+        return 0
+
+    if args.cmd == "can-backlight":
+        _emit(set_5310_backlight(args.state == "on", port=args.port))
+        return 0
+
+    if args.cmd == "can-blackbox":
+        _emit(
+            manage_5310_blackbox(
+                dump=args.dump,
+                export_path=args.export,
+                clear=args.clear,
+                port=args.port,
+            ),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
         return 0
 
     return 1

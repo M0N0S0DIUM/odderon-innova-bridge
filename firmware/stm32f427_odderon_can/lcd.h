@@ -3,6 +3,7 @@
 
 #include "usb_cdc.h"
 #include "esp32.h"
+#include "blackbox.h"
 
 typedef signed short int16_t;
 typedef signed int   int32_t;
@@ -92,19 +93,28 @@ typedef struct {
     uint32_t last_obd_ms;
 } obd_live_t;
 
+typedef struct {
+    uint8_t menu_cursor;      /* 0..7 highlight in View 7 (TOOLS MENU) */
+    int     bb_confirm_clear; /* 1 when 2-step Erase Black-Box modal is active */
+    uint32_t bb_confirm_ms;
+    int     bb_cleared_flag;
+    int     bb_recording;     /* 1 when live car is being logged to Bank-2 Flash */
+} ui_nav_t;
+
 void lcd_hw_init(void);
 void lcd_probe_report(void);
 void lcd_init_display(void);
+void lcd_set_backlight(int on);
 void lcd_set_madctl(uint8_t madctl, int invert);
 void lcd_show_banner(const char *title, const char *sub);
 
-/* view: 0=CLUSTER, 1=MONITOR, 2=DTCS, 3=WIRELESS, 4=SERVICE, 5=GRAPH, 6=READINESS */
+/* view: 0=CLUSTER, 1=MONITOR, 2=DTCS, 3=WIRELESS, 4=SERVICE, 5=GRAPH, 6=READINESS, 7=MENU, 8=BLACKBOX */
 void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
                    uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
                    uint32_t esr, uint8_t u6_r0b, int usb_ok, int muted,
                    const obd_live_t *obd, const dtc_state_t *dtcs,
                    const esp32_status_t *esp, const service_state_t *svc,
-                   const perf_graph_t *perf);
+                   const perf_graph_t *perf, const ui_nav_t *nav);
 
 void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
                      uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
@@ -112,6 +122,6 @@ void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
                      uint32_t last_id, int last_ext, const uint8_t *last_data, uint8_t last_dlc,
                      const obd_live_t *obd, const dtc_state_t *dtcs,
                      const esp32_status_t *esp, const service_state_t *svc,
-                     const perf_graph_t *perf, uint32_t ms);
+                     const perf_graph_t *perf, const ui_nav_t *nav, uint32_t ms);
 
 #endif

@@ -6,13 +6,13 @@ CFLAGS  := -mcpu=cortex-m4 -mthumb -Os -ffreestanding -nostdlib -Wall -Wextra
 LDFLAGS := -T linker_app.ld -lgcc
 
 TARGET  := odderon_5310_can_app
-SRCS    := main.c usb_cdc.c lcd.c esp32.c
+SRCS    := main.c usb_cdc.c lcd.c esp32.c blackbox.c
 
 .PHONY: all flash clean
 
 all: $(TARGET).bin
 
-$(TARGET).elf: $(SRCS) usb_cdc.h lcd.h esp32.h linker_app.ld
+$(TARGET).elf: $(SRCS) usb_cdc.h lcd.h esp32.h blackbox.h linker_app.ld
 	$(CC) $(CFLAGS) $(SRCS) $(LDFLAGS) -o $@
 	$(SIZE) $@
 

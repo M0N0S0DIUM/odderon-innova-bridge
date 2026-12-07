@@ -1181,7 +1181,7 @@ def run_live_tui(
 
 
 def set_5310_view(view: str, port: str | None = None) -> dict[str, Any]:
-    """Switch the 5310's TFT LCD between cluster/monitor/dtcs/wireless/service/graph/readiness/toggle."""
+    """Switch the 5310's TFT LCD between cluster/monitor/dtcs/wireless/service/graph/readiness/menu/blackbox/toggle."""
     code = {
         "cluster": "W0",
         "monitor": "W1",
@@ -1190,8 +1190,87 @@ def set_5310_view(view: str, port: str | None = None) -> dict[str, Any]:
         "service": "W4",
         "graph": "W5",
         "readiness": "W6",
+        "menu": "W7",
+        "blackbox": "W8",
         "toggle": "WT",
     }[view]
     with OdderonSlcanClient(port) as c:
         resp = c.send_cmd(code)
         return {"port": c.port, "requested": view, "response": resp}
+
+
+def set_5310_backlight(on: bool, port: str | None = None) -> dict[str, Any]:
+    """Toggle the 5310 display & backlight (on=True normal, on=False Stealth Mode)."""
+    with OdderonSlcanClient(port) as c:
+        resp = c.send_cmd("~BL1" if on else "~BL0")
+        return {"port": c.port, "backlight": on, "response": resp}
+
+
+def manage_5310_blackbox(
+    *,
+    dump: bool = False,
+    export_path: str | None = None,
+    clear: bool = False,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Inspect, dump/export to JSONL, or erase the 5310's 896 KB Bank-2 Flash black-box logger."""
+    with OdderonSlcanClient(port) as c:
+        if clear:
+            assert c._fd is not None
+            os.write(c._fd, b"~BBCLR\r")
+            buf = b""
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 15.0:
+                if select.select([c._fd], [], [], 0.1)[0]:
+                    buf += os.read(c._fd, 4096)
+                    if b"BB_CLEARED" in buf:
+                        break
+            stat_raw = c.send_cmd("~BBSTAT", timeout=1.5)
+            return {
+                "port": c.port,
+                "cleared": b"BB_CLEARED" in buf,
+                "status": json.loads(stat_raw) if stat_raw.startswith("{") else stat_raw,
+            }
+
+        stat_raw = c.send_cmd("~BBSTAT", timeout=1.5)
+        status = json.loads(stat_raw) if stat_raw.startswith("{") else {"raw": stat_raw}
+        if not dump and not export_path:
+            return {"port": c.port, "status": status}
+
+        assert c._fd is not None
+        os.write(c._fd, b"~BBDUMP\r")
+        buf = b""
+        t0 = time.monotonic()
+        last_rx = t0
+        while time.monotonic() - t0 < 60.0:
+            if select.select([c._fd], [], [], 0.1)[0]:
+                chunk = os.read(c._fd, 8192)
+                if chunk:
+                    buf += chunk
+                    last_rx = time.monotonic()
+                    if b"END_BBDUMP" in buf:
+                        break
+            elif time.monotonic() - last_rx > 3.0:
+                break
+
+        lines = [
+            ln.strip()
+            for ln in buf.decode("ascii", errors="replace").splitlines()
+            if ln.strip().startswith("{")
+        ]
+        if export_path:
+            out = Path(export_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        result: dict[str, Any] = {
+            "port": c.port,
+            "status": status,
+            "dumped_records": len(lines),
+        }
+        if export_path:
+            result["exported_to"] = str(export_path)
+        if dump:
+            result["records"] = [json.loads(ln) for ln in lines[:200]]
+            if len(lines) > 200:
+                result["truncated_at"] = 200
+        return result

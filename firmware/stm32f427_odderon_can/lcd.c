@@ -77,6 +77,8 @@ static uint32_t g_c_wifi  = 0xFFFFFFFFUL;
 static uint32_t g_c_svc   = 0xFFFFFFFFUL;
 static uint32_t g_c_graph = 0xFFFFFFFFUL;
 static uint32_t g_c_rdy   = 0xFFFFFFFFUL;
+static uint32_t g_c_menu  = 0xFFFFFFFFUL;
+static uint32_t g_c_bb    = 0xFFFFFFFFUL;
 
 static void reset_caches(void) {
     g_prev_mode = -1; g_prev_auto = -1; g_prev_bitrate = 0;
@@ -87,6 +89,7 @@ static void reset_caches(void) {
     g_c_fuel = 0xFFFFFFFFUL; g_c_cool = 0xFFFFFFFFUL; g_c_vbus = 0xFFFFFFFFUL;
     g_c_foot = 0xFFFFFFFFUL; g_c_dtc = 0xFFFFFFFFUL; g_c_wifi = 0xFFFFFFFFUL;
     g_c_svc = 0xFFFFFFFFUL; g_c_graph = 0xFFFFFFFFUL; g_c_rdy = 0xFFFFFFFFUL;
+    g_c_menu = 0xFFFFFFFFUL; g_c_bb = 0xFFFFFFFFUL;
 }
 
 static void lcd_delay_ms(volatile uint32_t ms) {
@@ -137,6 +140,16 @@ void lcd_hw_init(void) {
 
     lcd_pin_out(GPIOC_L, 7, 1); /* Backlight solid HIGH (boost EN) */
     lcd_delay_ms(10);
+}
+
+void lcd_set_backlight(int on) {
+    if (on) {
+        lcd_cmd(0x29); /* Display ON */
+        lcd_pin_out(GPIOC_L, 7, 1);
+    } else {
+        lcd_pin_out(GPIOC_L, 7, 0);
+        lcd_cmd(0x28); /* Display OFF */
+    }
 }
 
 static void probe_reg(const char *name, uint8_t reg, int count) {
@@ -293,8 +306,10 @@ void lcd_init_display(void) {
 }
 
 static void draw_header(int view, int pro_unlocked) {
-    static const char *VNAMES[7] = { "CLUSTER", "MONITOR", "DTCS", "WIRELESS", "SERVICE", "GRAPH", "READY" };
-    int vi = (view >= 0 && view < 7) ? view : 0;
+    static const char *VNAMES[9] = {
+        "CLUSTER", "MONITOR", "DTCS", "WIRELESS", "SERVICE", "GRAPH", "READY", "TOOLS", "BLACKBOX"
+    };
+    int vi = (view >= 0 && view < 9) ? view : 0;
     lcd_fill_rect(0, 0, g_lcd_w, 32, COL_HEADER);
     lcd_fill_rect(0, 32, g_lcd_w, 2, pro_unlocked ? COL_RED : COL_GREEN);
     lcd_draw_str(8, 9, "ODDERON", COL_WHITE, COL_HEADER, 2);
@@ -315,7 +330,7 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
                    uint32_t esr, uint8_t u6_r0b, int usb_ok, int muted,
                    const obd_live_t *obd, const dtc_state_t *dtcs,
                    const esp32_status_t *esp, const service_state_t *svc,
-                   const perf_graph_t *perf) {
+                   const perf_graph_t *perf, const ui_nav_t *nav) {
     reset_caches();
     lcd_fill_rect(0, 0, g_lcd_w, g_lcd_h, COL_BG);
     draw_header(view, svc->pro_unlocked);
@@ -360,7 +375,7 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
         lcd_draw_box(8, 40, 304, 42, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 88, 304, 114, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "ENTER:SCAN  ERASE:CLR  UP/DN:SCRL", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "ENT:SCAN  ERASE:CLR  M:MENU  FF:RDY", COL_MUTED, COL_CARD, 1);
     } else if (view == 3) {
         /* View 3: ESP32 Wi-Fi AP & Bluetooth BLE Bridge */
         lcd_draw_box(8, 40, 304, 84, COL_CARD, COL_BORDER);
@@ -374,30 +389,39 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
         lcd_draw_str(16, 154, "BLE:  ODDERON5310 (FFE0/FFE4/FFE9)", COL_CYAN, COL_CARD, 1);
 
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "LINK BTN: TOGGLE WIFI+BLE  LD:CLU", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "LINK:RADIO  S:STEALTH OFF  M:MENU", COL_MUTED, COL_CARD, 1);
     } else if (view == 4) {
         /* View 4: Pro Service & Bidirectional Diagnostic Menu */
         lcd_draw_box(8, 40, 304, 162, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "UP/DN:SEL  ENTER:RUN  ERASE:LOCK", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "UP/DN:SEL  ENT:RUN  M:MENU  ERS:LCK", COL_MUTED, COL_CARD, 1);
     } else if (view == 5) {
         /* View 5: Live Waveform Grapher + 0-60 Timer + 12V Battery Health */
         lcd_draw_box(8, 40, 304, 102, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 148, 196, 54, COL_CARD, COL_BORDER);
         lcd_draw_box(210, 148, 102, 54, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "UP/DN:CHAN  ENTER:RST  LD:CLU", COL_MUTED, COL_CARD, 1);
-    } else {
+        lcd_draw_str(14, 217, "UP/DN:CHAN  ENT:RST  M:MENU  LD:CLU", COL_MUTED, COL_CARD, 1);
+    } else if (view == 6) {
         /* View 6: I/M Smog Readiness Matrix + Pro Fuel Trims & Load */
         lcd_draw_box(8, 40, 304, 96, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 142, 304, 60, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
-        lcd_draw_str(14, 217, "I/M EMISSIONS + TRIMS   LD:CLU", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(14, 217, "I/M SMOG + TRIMS   M:MENU   FF:DTCS", COL_MUTED, COL_CARD, 1);
+    } else if (view == 7) {
+        /* View 7: Visual 2x4 Tool Launcher Menu (M button) */
+        lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
+        lcd_draw_str(14, 217, "UP/DN:MOVE  ENT:OPEN  M:BACK  S:OFF", COL_MUTED, COL_CARD, 1);
+    } else {
+        /* View 8: Standalone 896 KB Bank-2 Flash Black-Box Logger */
+        lcd_draw_box(8, 40, 304, 162, COL_CARD, COL_BORDER);
+        lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
+        lcd_draw_str(14, 217, "ERASE:WIPE LOG  USB:DUMP  M:MENU", COL_MUTED, COL_CARD, 1);
     }
 
     uint8_t z[8] = {0};
     lcd_update_live(view, can_mode, auto_obd, bitrate, rx_cnt, tx_cnt, blk_cnt,
-                    esr, usb_ok, muted, 0, 0, z, 0, obd, dtcs, esp, svc, perf, 0);
+                    esr, usb_ok, muted, 0, 0, z, 0, obd, dtcs, esp, svc, perf, nav, 0);
 }
 
 static void update_cluster_view(int can_mode, int auto_obd, uint32_t rx_cnt,
@@ -704,25 +728,33 @@ static void update_dtc_view(const dtc_state_t *dtcs) {
 
 static void update_wireless_view(const esp32_status_t *esp) {
     uint32_t key = ((uint32_t)esp->state) | ((uint32_t)esp->wifi_ok << 3)
-                 | ((uint32_t)esp->ble_ok << 4) | ((uint32_t)(esp->tcp_client_id + 1) << 5)
-                 | ((esp->rx_cmds & 0xFFFFUL) << 10);
+                 | ((uint32_t)esp->ble_ok << 4)
+                 | ((uint32_t)(esp->tcp_client_id + 1) << 5)
+                 | ((uint32_t)(esp->ble_conn_id + 1) << 8)
+                 | ((esp->rx_cmds & 0xFFFFUL) << 11);
     if (key == g_c_wifi) return;
     g_c_wifi = key;
 
-    lcd_fill_rect(14, 168, 290, 28, COL_CARD);
+    lcd_fill_rect(14, 168, 290, 30, COL_CARD);
     const char *st = (esp->state == ESP_READY) ? "ONLINE"
-                   : (esp->state == ESP_OFF ? "OFF" : "STARTING...");
+                   : (esp->state == ESP_OFF ? "OFF" : "BOOT..");
     uint16_t scol = (esp->state == ESP_READY) ? COL_GREEN
                   : (esp->state == ESP_OFF ? COL_AMBER : COL_CYAN);
-    lcd_draw_str(16, 172, "STATE:", COL_MUTED, COL_CARD, 1);
-    lcd_draw_str(58, 169, st, scol, COL_CARD, 2);
+    lcd_draw_str(16, 172, "RADIO:", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(56, 169, st, scol, COL_CARD, 2);
 
-    char cbuf[20];
-    lcd_draw_str(182, 172, esp->tcp_client_id >= 0 ? "CLIENT:CONN" : "CLIENT:WAIT",
-                 esp->tcp_client_id >= 0 ? COL_GREEN : COL_MUTED, COL_CARD, 1);
-    lcd_draw_str(182, 186, "CMDS:", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(146, 172, (esp->ble_conn_id >= 0) ? "BLE:CONN" : (esp->ble_ok ? "BLE:ADV" : "BLE:OFF"),
+                 (esp->ble_conn_id >= 0) ? COL_GREEN : (esp->ble_ok ? COL_CYAN : COL_MUTED), COL_CARD, 1);
+    lcd_draw_str(224, 172, (esp->tcp_client_id >= 0) ? "TCP:CONN" : (esp->wifi_ok ? "TCP:WAIT" : "TCP:OFF"),
+                 (esp->tcp_client_id >= 0) ? COL_GREEN : COL_MUTED, COL_CARD, 1);
+
+    char cbuf[16];
+    lcd_draw_str(146, 187, "CMDS:", COL_MUTED, COL_CARD, 1);
     fmt_u32_dec(esp->rx_cmds, cbuf, 1);
-    lcd_draw_str(218, 186, cbuf, COL_WHITE, COL_CARD, 1);
+    lcd_draw_str(182, 187, cbuf, COL_WHITE, COL_CARD, 1);
+    lcd_draw_str(224, 187, "TX:", COL_MUTED, COL_CARD, 1);
+    fmt_u32_dec(esp->tx_packets, cbuf, 1);
+    lcd_draw_str(246, 187, cbuf, COL_CYAN, COL_CARD, 1);
 }
 
 static void update_service_view(const service_state_t *svc, uint32_t ms) {
@@ -1045,13 +1077,129 @@ static void update_readiness_view(const obd_live_t *obd, const dtc_state_t *dtcs
     }
 }
 
+static void update_menu_view(const dtc_state_t *dtcs, const esp32_status_t *esp,
+                             const service_state_t *svc, const ui_nav_t *nav) {
+    bb_stats_t bbs;
+    bb_get_stats(&bbs);
+    uint32_t key = ((uint32_t)nav->menu_cursor)
+                 | ((uint32_t)(esp->ble_conn_id >= 0 || esp->tcp_client_id >= 0) << 4)
+                 | ((uint32_t)(esp->state == ESP_READY) << 5)
+                 | ((uint32_t)svc->pro_unlocked << 6)
+                 | ((uint32_t)nav->bb_recording << 7)
+                 | ((uint32_t)(dtcs->stored_cnt & 0xFU) << 8)
+                 | ((bbs.count & 0xFFFFUL) << 12);
+    if (key == g_c_menu) return;
+    g_c_menu = key;
+
+    static const char *TNAME[8] = {
+        "1. CLUSTER",   "2. GRAPH/0-60",
+        "3. ALL DTCS",  "4. SMOG READY",
+        "5. CAN MON",   "6. WIRELESS",
+        "7. BLACK-BOX", "8. PRO SERVICE"
+    };
+    static const char *TSUB[8] = {
+        "6 LIVE GAUGES",   "SCOPE & TIMER",
+        "OBD + UDS 19",    "I/M + TRIMS",
+        "RAW BUS / U6",    "BLE + WIFI",
+        "896KB RECORDER",  "BI-DIR TOOLS"
+    };
+
+    for (uint8_t i = 0; i < 8U; i++) {
+        uint16_t col = (uint16_t)(i & 1U);
+        uint16_t row = (uint16_t)(i >> 1);
+        uint16_t x = (uint16_t)(8U + col * 154U);
+        uint16_t y = (uint16_t)(40U + row * 41U);
+        int sel = (i == nav->menu_cursor);
+        uint16_t bg = sel ? COL_HEADER : COL_CARD;
+        uint16_t bd = sel ? COL_CYAN : COL_BORDER;
+        lcd_draw_box(x, y, 150, 36, bg, bd);
+        lcd_draw_str((uint16_t)(x + 8U), (uint16_t)(y + 6U), TNAME[i],
+                     sel ? COL_WHITE : COL_CYAN, bg, 1);
+
+        const char *sub = TSUB[i];
+        uint16_t scol = COL_MUTED;
+        if (i == 2 && dtcs->stored_cnt > 0) {
+            sub = "FAULTS FOUND!";
+            scol = COL_RED;
+        } else if (i == 5) {
+            if (esp->ble_conn_id >= 0) { sub = "BLE CONNECTED"; scol = COL_GREEN; }
+            else if (esp->tcp_client_id >= 0) { sub = "WIFI CONNECTED"; scol = COL_GREEN; }
+            else if (esp->state == ESP_READY) { sub = "BLE+WIFI READY"; scol = COL_GREEN; }
+            else { sub = "RADIO OFF"; scol = COL_AMBER; }
+        } else if (i == 6) {
+            if (nav->bb_recording) { sub = "REC ACTIVE"; scol = COL_RED; }
+            else if (bbs.count > 0) { sub = "LOGS STORED"; scol = COL_GREEN; }
+        } else if (i == 7 && svc->pro_unlocked) {
+            sub = "PRO UNLOCKED!";
+            scol = COL_RED;
+        }
+        lcd_draw_str((uint16_t)(x + 8U), (uint16_t)(y + 20U), sub, scol, bg, 1);
+    }
+}
+
+static void update_blackbox_view(const ui_nav_t *nav) {
+    bb_stats_t bbs;
+    bb_get_stats(&bbs);
+    uint32_t key = (bbs.count & 0xFFFFFUL)
+                 | ((uint32_t)nav->bb_recording << 20)
+                 | ((uint32_t)nav->bb_confirm_clear << 21)
+                 | ((uint32_t)nav->bb_cleared_flag << 22);
+    if (key == g_c_bb) return;
+    g_c_bb = key;
+
+    lcd_fill_rect(12, 44, 296, 154, COL_CARD);
+
+    if (nav->bb_confirm_clear) {
+        lcd_draw_box(18, 56, 284, 130, COL_HEADER, COL_RED);
+        lcd_draw_centered(160, 70, "WIPE BLACK-BOX LOGS?", COL_RED, COL_HEADER, 2);
+        lcd_draw_centered(160, 102, "ERASES ALL 896 KB BANK-2 RECORDS", COL_AMBER, COL_HEADER, 1);
+        lcd_draw_centered(160, 128, "ENTER = WIPE ALL", COL_RED, COL_HEADER, 2);
+        lcd_draw_centered(160, 162, "ANY OTHER BUTTON = CANCEL", COL_GREEN, COL_HEADER, 1);
+        return;
+    }
+
+    lcd_draw_str(18, 50, "STANDALONE BANK-2 FLASH RECORDER", COL_MUTED, COL_CARD, 1);
+    if (nav->bb_recording) {
+        lcd_draw_str(18, 68, "REC ACTIVE (1 HZ)", COL_RED, COL_CARD, 2);
+    } else if (nav->bb_cleared_flag) {
+        lcd_draw_str(18, 68, "LOG CLEARED", COL_GREEN, COL_CARD, 2);
+    } else {
+        lcd_draw_str(18, 68, "STANDBY (AUTO ON CAR)", COL_CYAN, COL_CARD, 2);
+    }
+
+    char num[16];
+    uint32_t pct = (bbs.max_records > 0U) ? ((bbs.count * 100U) / bbs.max_records) : 0U;
+    if (bbs.count > 0U && pct == 0U) pct = 1U;
+    lcd_draw_bar(18, 96, 284, 12, pct, nav->bb_recording ? COL_RED : COL_GREEN);
+
+    lcd_draw_str(18, 118, "RECORDS:", COL_MUTED, COL_CARD, 1);
+    fmt_u32_dec(bbs.count, num, 1);
+    lcd_draw_str(74, 118, num, COL_WHITE, COL_CARD, 1);
+    lcd_draw_str(132, 118, "/ 57344 MAX", COL_MUTED, COL_CARD, 1);
+
+    /* Duration logged (1 record = 1 sec) */
+    uint32_t hrs = bbs.count / 3600U;
+    uint32_t mins = (bbs.count % 3600U) / 60U;
+    uint32_t secs = bbs.count % 60U;
+    char tbuf[16];
+    fmt_u32_dec(hrs, tbuf, 2); tbuf[2] = ':';
+    fmt_u32_dec(mins, &tbuf[3], 2); tbuf[5] = ':';
+    fmt_u32_dec(secs, &tbuf[6], 2); tbuf[8] = '\0';
+    lcd_draw_str(18, 138, "LOGGED:", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(74, 138, tbuf, COL_GREEN, COL_CARD, 1);
+    lcd_draw_str(140, 138, "(CAPACITY ~15.9 HR)", COL_MUTED, COL_CARD, 1);
+
+    lcd_draw_str(18, 158, "STORAGE: 896 KB INTERNAL BANK 2", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(18, 176, "DUMP: innova-bridge can-blackbox", COL_CYAN, COL_CARD, 1);
+}
+
 void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
                      uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
                      uint32_t esr, int usb_ok, int muted,
                      uint32_t last_id, int last_ext, const uint8_t *last_data, uint8_t last_dlc,
                      const obd_live_t *obd, const dtc_state_t *dtcs,
                      const esp32_status_t *esp, const service_state_t *svc,
-                     const perf_graph_t *perf, uint32_t ms) {
+                     const perf_graph_t *perf, const ui_nav_t *nav, uint32_t ms) {
     if (svc->pro_unlocked != g_prev_pro) {
         g_prev_pro = svc->pro_unlocked;
         draw_header(view, svc->pro_unlocked);
@@ -1072,20 +1220,26 @@ void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
         update_service_view(svc, ms);
     } else if (view == 5) {
         update_graph_view(obd, perf, ms);
-    } else {
+    } else if (view == 6) {
         update_readiness_view(obd, dtcs);
+    } else if (view == 7) {
+        update_menu_view(dtcs, esp, svc, nav);
+    } else {
+        update_blackbox_view(nav);
     }
 
-    if (muted != g_prev_muted) {
-        g_prev_muted = muted;
-        lcd_fill_rect(202, 11, 30, 11, COL_HEADER);
-        if (muted) lcd_draw_str(202, 13, "MUTE", COL_AMBER, COL_HEADER, 1);
+    int badge_state = (muted ? 1 : 0) | (nav->bb_recording ? 2 : 0);
+    if (badge_state != g_prev_muted) {
+        g_prev_muted = badge_state;
+        lcd_fill_rect(200, 11, 32, 11, COL_HEADER);
+        if (nav->bb_recording) lcd_draw_str(202, 13, "REC", COL_RED, COL_HEADER, 1);
+        else if (muted)        lcd_draw_str(202, 13, "MUTE", COL_AMBER, COL_HEADER, 1);
     }
 
     uint8_t hb = (uint8_t)((ms / 500U) & 1U);
     if (hb != g_prev_hb) {
         g_prev_hb = hb;
         lcd_fill_rect((uint16_t)(g_lcd_w - 86), 13, 6, 6,
-                      hb ? (svc->pro_unlocked ? COL_RED : COL_GREEN) : COL_BORDER);
+                      hb ? (svc->pro_unlocked ? COL_RED : (nav->bb_recording ? COL_AMBER : COL_GREEN)) : COL_BORDER);
     }
 }
