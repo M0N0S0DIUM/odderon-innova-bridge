@@ -20,6 +20,7 @@ from .ble_transport import (
 from .capture import PacketLogger, decode_captured_event, iter_btsnoop_att_events, load_capture_jsonl
 from .hid_protocol import decode_hid_report_descriptor
 from .mqtt_pub import publish_json
+from .slcan_bridge import poll_obd_mode01, query_can_status, sniff_can_listen_only
 from .usb_transport import discover_usb_devices, read_usb_system_info
 
 
@@ -81,6 +82,20 @@ def build_parser() -> argparse.ArgumentParser:
     bt.add_argument("btsnoop_path", help="Path to btsnoop_hci.log")
     bt.add_argument("--out-jsonl", help="Write extracted ATT events to JSONL")
     bt.add_argument("--all-handles", action="store_true", help="Include all ATT handles, not just 0x0029/0x002c")
+
+    cs = sub.add_parser("can-status", help="Query Odderon 5310 CAN Bridge (1209:0d53) status, U6 PHY echo & loopback")
+    cs.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    csn = sub.add_parser("can-sniff", help="Passively sniff raw CAN frames in hardware Listen-Only mode (SILM=1)")
+    csn.add_argument("--duration", type=float, default=5.0)
+    csn.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    csn.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    co = sub.add_parser("can-obd", help="Poll strictly read-only SAE J1979 Mode 01 PIDs over CAN1")
+    co.add_argument("--pids", default="0C,0D,05,5B,42,2F", help="Comma-separated hex Mode 01 PIDs")
+    co.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    co.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit Honda 0x18DB33F1")
+    co.add_argument("--port", help="Explicit /dev/ttyACMx path")
     return p
 
 
@@ -168,6 +183,32 @@ def main(argv: list[str] | None = None) -> int:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text("\n".join(json.dumps(e.to_dict()) for e in events) + ("\n" if events else ""), encoding="utf-8")
         _emit({"count": len(events), "events": [e.to_dict() for e in events[:50]]})
+        return 0
+
+    if args.cmd == "can-status":
+        _emit(query_can_status(port=args.port), args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "can-sniff":
+        _emit(
+            sniff_can_listen_only(duration_s=args.duration, bitrate=args.bitrate, port=args.port),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-obd":
+        pids = [int(p.strip(), 16) for p in args.pids.split(",") if p.strip()]
+        _emit(
+            poll_obd_mode01(
+                pids=pids,
+                bitrate=args.bitrate,
+                extended_29bit=not args.std11,
+                port=args.port,
+            ),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
         return 0
 
     return 1

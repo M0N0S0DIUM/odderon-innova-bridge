@@ -158,27 +158,30 @@ static uint16_t u6_spi_xfer(uint16_t word) {
 }
 
 static uint16_t u6_read_reg(uint8_t reg) {
-    return u6_spi_xfer((uint16_t)(0x2000U | ((reg & 0x3FU) << 6)));
+    /* CARMD 52-1001-L 16-bit SPI Mode 0: [R/W=1 (bit15)][ADDR:7 (14:8)][0x00 (7:0)] */
+    return u6_spi_xfer((uint16_t)(0x8000U | (((uint16_t)(reg & 0x7FU)) << 8)));
 }
 
 static void u6_write_reg(uint8_t reg, uint8_t val) {
     (void)u6_read_reg(reg);
-    (void)u6_spi_xfer((uint16_t)(((reg & 0x3FU) << 6) | (val & 0x3FU)));
+    (void)u6_spi_xfer((uint16_t)((((uint16_t)(reg & 0x7FU)) << 8) | (uint16_t)val));
     (void)u6_read_reg(reg);
 }
 
 static void u6_init_hscan(void) {
-    /* Exact verified HS-CAN (OBD-II pins 6 & 14) init sequence captured from stock 5310 */
+    /* Exact verified CARMD 52-1001-L HS-CAN (OBD-II pins 6 & 14) init sequence:
+     * r06=0x02 enables the U6 transceiver RX/TX path (PA11 CAN1_RX goes recessive HIGH). */
     g_u6_status = u6_read_reg(0x0B);
+    u6_write_reg(0x07, 0x80);
     u6_write_reg(0x07, 0x00);
-    u6_write_reg(0x06, 0x00);
-    u6_write_reg(0x00, 0x2D);
-    u6_write_reg(0x01, 0x07);
-    u6_write_reg(0x02, 0x00);
-    u6_write_reg(0x02, 0x01);
-    u6_write_reg(0x02, 0x19);
-    u6_write_reg(0x03, 0x01);
-    u6_write_reg(0x04, 0x01);
+    u6_write_reg(0x06, 0x02);
+    u6_write_reg(0x00, 0xB4);
+    u6_write_reg(0x01, 0x1C);
+    u6_write_reg(0x02, 0x03);
+    u6_write_reg(0x02, 0x04);
+    u6_write_reg(0x02, 0x64);
+    u6_write_reg(0x03, 0x04);
+    u6_write_reg(0x04, 0x04);
     g_u6_status = u6_read_reg(0x0B);
     for (uint8_t r = 0; r < 8; r++) {
         g_u6_regs[r] = u6_read_reg(r);
@@ -305,80 +308,28 @@ static void emit_status_json(void) {
     usb_cdc_puts("]}\r\n");
 }
 
-static uint16_t u6_xfer_pin(GPIO_TypeDef *port, uint32_t pin, int active_high, uint16_t word) {
-    /* Assert CS */
-    port->BSRR = active_high ? (1UL << pin) : (1UL << (pin + 16U));
-    delay_us(4);
-    while (!(SPI1_SR & (1UL << 1))) {} /* TXE */
-    SPI1_DR = word;
-    while (!(SPI1_SR & (1UL << 0))) {} /* RXNE */
-    uint16_t rx = (uint16_t)SPI1_DR;
-    while (SPI1_SR & (1UL << 7)) {}    /* BSY */
-    delay_us(4);
-    /* Deassert CS */
-    port->BSRR = active_high ? (1UL << (pin + 16U)) : (1UL << pin);
-    delay_us(6);
-    return rx;
-}
-
 static void run_u6_discovery(void) {
-    /* Try all candidate CS pins + polarities + 2-word pipelined read, printing live MISO */
-    static const struct { const char *name; GPIO_TypeDef *g; uint32_t pin; } cands[] = {
-        {"PE3",  GPIOE, 3},
-        {"PE4",  GPIOE, 4},
-        {"PD3",  GPIOD, 3},
-        {"PF14", GPIOF, 14},
-        {"PF13", GPIOF, 13},
-        {"PG2",  GPIOG, 2},
-        {"PG3",  GPIOG, 3},
-        {"PG12", GPIOG, 12},
-        {"PG13", GPIOG, 13},
-        {"PC6",  GPIOC, 6},
-    };
-    /* Also check idle PA6 (MISO) level */
-    usb_cdc_puts("U6_DISC PA6_IDR=");
-    put_hex((GPIOA->IDR >> 6) & 1U, 1);
-    usb_cdc_puts(" SPI1_CR1=0x"); put_hex(SPI1_CR1, 4);
-    usb_cdc_puts("\r\n");
+    /* Verify physical U6 CAN transceiver loopback (PA12 TX -> U6 CANH/CANL -> PA11 RX) on bench */
+    u6_init_hscan();
+    delay_us(1000);
+    gpio_out(GPIOA, 12, 1); delay_us(50);
+    uint32_t rx_when_tx1 = (GPIOA->IDR >> 11) & 1U;
+    gpio_out(GPIOA, 12, 0); delay_us(50);
+    uint32_t rx_when_tx0 = (GPIOA->IDR >> 11) & 1U;
+    gpio_out(GPIOA, 12, 1); delay_us(50);
+    uint32_t rx_back_tx1 = (GPIOA->IDR >> 11) & 1U;
+    gpio_set_mode(GPIOA, 12, 2); gpio_set_af(GPIOA, 12, 9);
 
-    /* Try driving PC7 & PF7 high as well (were IDR=1 in car snapshot) */
-    gpio_out(GPIOC, 7, 1);
-    gpio_out(GPIOF, 7, 1);
-    delay_us(2000);
-
-    for (unsigned i = 0; i < sizeof(cands)/sizeof(cands[0]); i++) {
-        gpio_out(cands[i].g, cands[i].pin, 1);
-        uint16_t r0b_lo = u6_xfer_pin(cands[i].g, cands[i].pin, 0, 0x22C0U);
-        uint16_t r00_lo = u6_xfer_pin(cands[i].g, cands[i].pin, 0, 0x2000U);
-        uint16_t w2d_lo = u6_xfer_pin(cands[i].g, cands[i].pin, 0, 0x002DU);
-        uint16_t r00b_lo = u6_xfer_pin(cands[i].g, cands[i].pin, 0, 0x2000U);
-
-        gpio_out(cands[i].g, cands[i].pin, 0);
-        uint16_t r0b_hi = u6_xfer_pin(cands[i].g, cands[i].pin, 1, 0x22C0U);
-        uint16_t r00_hi = u6_xfer_pin(cands[i].g, cands[i].pin, 1, 0x2000U);
-
-        /* Restore idle level */
-        gpio_out(cands[i].g, cands[i].pin, (cands[i].pin == 6 || (cands[i].pin == 13 && cands[i].g == GPIOF) || cands[i].pin == 12) ? 0 : 1);
-
-        usb_cdc_puts(cands[i].name);
-        usb_cdc_puts(" LO:[0B="); put_hex(r0b_lo, 4);
-        usb_cdc_puts(" 00="); put_hex(r00_lo, 4);
-        usb_cdc_puts(" w2D="); put_hex(w2d_lo, 4);
-        usb_cdc_puts(" 00'="); put_hex(r00b_lo, 4);
-        usb_cdc_puts("] HI:[0B="); put_hex(r0b_hi, 4);
-        usb_cdc_puts(" 00="); put_hex(r00_hi, 4);
-        usb_cdc_puts("]\r\n");
-        usb_cdc_flush();
-        for (int k = 0; k < 2000; k++) usb_cdc_poll();
+    usb_cdc_puts("{\"u6_r0b\":\"0x"); put_hex(g_u6_status, 4);
+    usb_cdc_puts("\",\"r00_07\":[\"");
+    for (int i = 0; i < 8; i++) {
+        if (i) usb_cdc_puts("\",\"");
+        put_hex(g_u6_regs[i] & 0xFFU, 2);
     }
-    /* Also try SPI Mode 1 (CPHA=1) on PE3 and PE4 */
-    SPI1_CR1 = 0x0B65UL;
-    uint16_t m1_e3 = u6_xfer_pin(GPIOE, 3, 0, 0x22C0U);
-    uint16_t m1_e3_00 = u6_xfer_pin(GPIOE, 3, 0, 0x2000U);
-    SPI1_CR1 = 0x0B64UL;
-    usb_cdc_puts("MODE1 PE3: 0B="); put_hex(m1_e3, 4);
-    usb_cdc_puts(" 00="); put_hex(m1_e3_00, 4);
-    usb_cdc_puts("\r\nU6_DISC_END\r\n");
+    usb_cdc_puts("\"],\"phy_echo\":{\"tx1_rx\":"); put_hex(rx_when_tx1, 1);
+    usb_cdc_puts(",\"tx0_rx\":"); put_hex(rx_when_tx0, 1);
+    usb_cdc_puts(",\"tx1_back_rx\":"); put_hex(rx_back_tx1, 1);
+    usb_cdc_puts("}}\r\n");
 }
 static void run_loopback_selftest(void) {
     int prev = g_can_open;
