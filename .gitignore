@@ -11,3 +11,4 @@ evidence/refs/*.exe
 evidence/refs/*.pkg
 *.btsnoop
 *.log
+*.elf

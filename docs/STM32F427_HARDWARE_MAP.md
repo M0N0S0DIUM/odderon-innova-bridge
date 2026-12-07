@@ -1,0 +1,33 @@
+# Innova 5310 (`STM32F427ZIT6`) Verified Hardware & Register Map
+
+All findings below were captured directly from physical hardware (PCB silkscreen `3100RS_3150RS_5310_5410_5034_REVC`) via visual teardown and strictly read-only SWD peripheral inspection through `tools/nucleo_g491_swd_probe`.
+
+## 1. Silicon & Protection State
+- **Main MCU (`U3`):** `STM32F427ZIT6` (LQFP144, laser-marked `0x3E0 / 52-0085 / V18.04.11`)
+- **SWD Identity:** `DPIDR = 0x2BA01477`, `APIDR = 0x24770011`, `DBGMCU_IDCODE = 0x20036419` (`DEV_ID = 0x419`, Rev 3)
+- **Read-Out Protection (`FLASH_OPTCR = 0x0FFF55ED`):** **`RDP = 0x55` (RDP Level 1)**
+  - Internal Flash (`0x08000000`) and System Memory (`0x1FFFxxxx`) return AHB FAULT (`ack=4`) over SWD.
+  - Not RDP Level 2 (`0xCC`): chip **is** reprogrammable via SWD (`RDP 1 -> 0` mass erase), though unlocking permanently erases stock Innova firmware.
+  - Sector write-protect bits (`nWRP`): `0x0FFF` (Bank 1) / `0x0FFF` (Bank 2) — all sectors unprotected.
+
+## 2. SWD Debug Header (`J5`, 6-pin unpopulated through-hole)
+| `J5` Pin | Signal | `U3` (`STM32F427ZIT6`) Pin |
+| --- | --- | --- |
+| 1 (square) | `3V3` | VDD rail |
+| 2 | `SWDIO` | `PA13` (pin 105) |
+| 3 | `SWCLK` | `PA14` (pin 109) |
+| 6 | `GND` | VSS / GND |
+
+## 3. Verified Clock Tree & Peripheral Map (USB PC-Link Mode Baseline)
+- **HSE Crystal (`Y2`):** `H8.000MA2` (**`8.000 MHz`**)
+- **`RCC_PLLCFGR = 0x07405408`, `RCC_CFGR = 0x0000940A`:**
+  - `PLLM = 8`, `PLLN = 336`, `PLLP = 2`, `PLLQ = 7`
+  - `SYSCLK = 168 MHz`, `APB1 = 42 MHz`, `APB2 = 84 MHz`, `USB = 48.000 MHz`
+- **USB-C Port (`JTYPEC`):** **`PB14` (`OTG_HS_DM`, AF12) & `PB15` (`OTG_HS_DP`, AF12)** — uses `USB_OTG_HS` with internal Full-Speed PHY (not `PA11/PA12` `OTG_FS`, which is why ST's ROM USB DFU bootloader does not enumerate on USB-C).
+- **Wireless Module (`BT2`, `ESP32-WROOM-32D`):** **`USART6`** on `PG14` (TX, AF8) & `PG9` (RX, AF8) @ `115200` baud (`BRR = 0x02D9` at 84 MHz APB2).
+- **OBD-II Front-End ASIC (`U6`, `CARMD 52-1001-L`, QFN-56):**
+  - All 12 active OBD-II lines from connector `P2` route via `100 Ω` series resistors + TVS diodes (`R41–R49, R69–R73, D3–D15`) directly into `U6`. There is no separate 8-pin CAN transceiver IC.
+  - **`SPI1`** is configured as **16-bit Master, Mode 0 (`CR1 = 0x0B64`, ~1.3 MHz)** on **`PB3` (SCK, AF5), `PA6` (MISO, AF5), `PA7` (MOSI, AF5)** — the control bus to `U6`.
+  - **`CAN1`** (`RCC_APB1ENR` bit 25 enabled) is present; exact `CAN1_RX`/`CAN1_TX` pin assignment (`PB8/PB9` vs `PA11/PA12`) and `U6` SPI wake-up words are captured in OBD-II mode in the vehicle.
+- **External NAND (`U5`, Micron `29F2G08ABAEA` 256 MB) & LCD:** FSMC/FMC `AF12` on `PD0/1/4/5/7/11/12/14/15`, `PE7–10`, `PF0`, `PG10`.
+- **Other AF pins configured at boot:** `USART1` (`PA9/PA10` AF7), `UART4` (`PA0/PA1` AF8), `PC7` (AF2 TIM3_CH2), `PF7` (AF3 TIM11_CH1).
