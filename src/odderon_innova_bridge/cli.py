@@ -21,6 +21,12 @@ from .capture import PacketLogger, decode_captured_event, iter_btsnoop_att_event
 from .dtc_lookup import describe_dtc
 from .hid_protocol import decode_hid_report_descriptor
 from .mqtt_pub import publish_json
+from .signal_analyzer import (
+    analyze_captures,
+    render_analysis_markdown,
+    render_blackbox_summary_markdown,
+    summarize_blackbox_records,
+)
 from .slcan_bridge import (
     discover_obd_pids,
     discover_vehicle_deep,
@@ -204,9 +210,11 @@ def build_parser() -> argparse.ArgumentParser:
     cbl.add_argument("state", choices=["on", "off"])
     cbl.add_argument("--port", help="Explicit /dev/ttyACMx path")
 
-    cbb = sub.add_parser("can-blackbox", help="Inspect, dump/export JSONL, or clear the 5310 896 KB Flash black-box logger")
+    cbb = sub.add_parser("can-blackbox", help="Inspect, dump/export JSONL, summarize, or clear the 5310 896 KB Flash black-box logger")
     cbb.add_argument("--dump", action="store_true", help="Print stored black-box records as JSON")
     cbb.add_argument("--export", help="Export all stored black-box records to a JSONL file")
+    cbb.add_argument("--summary", action="store_true", help="Print EV/ICE/HV/thermal/12V trip summary (Markdown)")
+    cbb.add_argument("--file", help="Summarize an existing local black-box JSONL file offline (no 5310 required)")
     cbb.add_argument("--clear", action="store_true", help="Erase all Bank-2 black-box sectors")
     cbb.add_argument("--port", help="Explicit /dev/ttyACMx path")
 
@@ -237,6 +245,13 @@ def build_parser() -> argparse.ArgumentParser:
     cdeep.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
     cdeep.add_argument("--mscan", action="store_true", help="Switch U6 mux to MS-CAN (pins 3 & 11)")
     cdeep.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    can = sub.add_parser("can-analyze", help="Offline mystery PID / UDS 0x22 correlator & trip analyzer (accepts JSONL files or folders)")
+    can.add_argument("paths", nargs="+", help="One or more JSONL files or directories containing drive/discovery captures")
+    can.add_argument("--top", type=int, default=20, help="Maximum top correlations to report (default: 20)")
+    can.add_argument("--min-r", type=float, default=0.45, help="Minimum |r| Pearson correlation threshold (default: 0.45)")
+    can.add_argument("--out", help="Optional Markdown file path to save the analysis report")
+    can.add_argument("--json", action="store_true", help="Output raw JSON instead of formatted Markdown")
     return p
 
 
@@ -500,16 +515,26 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "can-blackbox":
-        _emit(
-            manage_5310_blackbox(
-                dump=args.dump,
-                export_path=args.export,
-                clear=args.clear,
-                port=args.port,
-            ),
-            args.mqtt_broker,
-            args.mqtt_topic,
+        if args.file:
+            p = Path(args.file)
+            recs = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+            summary = summarize_blackbox_records(recs)
+            if args.summary:
+                print(render_blackbox_summary_markdown(summary))
+            else:
+                _emit(summary, args.mqtt_broker, args.mqtt_topic)
+            return 0
+        res = manage_5310_blackbox(
+            dump=args.dump or args.summary,
+            export_path=args.export,
+            clear=args.clear,
+            port=args.port,
         )
+        if args.summary:
+            summary = summarize_blackbox_records(res.get("records", []))
+            print(render_blackbox_summary_markdown(summary))
+        else:
+            _emit(res, args.mqtt_broker, args.mqtt_topic)
         return 0
 
     if args.cmd == "can-mode06":
@@ -562,6 +587,20 @@ def main(argv: list[str] | None = None) -> int:
             args.mqtt_broker,
             args.mqtt_topic,
         )
+        return 0
+
+    if args.cmd == "can-analyze":
+        res = analyze_captures(args.paths, top_n=args.top, min_abs_r=args.min_r)
+        md = render_analysis_markdown(res)
+        if args.out:
+            out_p = Path(args.out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(md, encoding="utf-8")
+            print(f"Saved analysis report to {out_p}", file=sys.stderr)
+        if args.json:
+            _emit(res, args.mqtt_broker, args.mqtt_topic)
+        else:
+            print(md)
         return 0
 
     return 1
