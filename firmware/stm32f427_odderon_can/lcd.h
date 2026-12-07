@@ -5,13 +5,14 @@
 #include "esp32.h"
 
 typedef signed short int16_t;
+typedef signed int   int32_t;
 
 #define MAX_STORED_DTCS 24
 
 typedef struct {
     char    code[9];   /* "P0301" or "U0100-87" */
     uint8_t kind;      /* 3=Stored, 7=Pending, 10=Perm, 19=UDS Confirmed, 20=UDS Pending */
-    uint8_t ecu_tag;   /* low byte of ECU ID (e.g. 0x10=PCM, 0x15=ABS, 0x30=SRS) */
+    uint8_t ecu_tag;   /* low byte of ECU ID */
 } dtc_entry_t;
 
 typedef struct {
@@ -27,11 +28,21 @@ typedef struct {
     uint8_t     scroll_top;
     dtc_entry_t list[MAX_STORED_DTCS];
     int         scanning;
-    int         confirm_erase;     /* 1 = showing 2-step hardware ERASE confirmation */
+    int         confirm_erase;
     uint32_t    confirm_start_ms;
-    int         erase_done_flag;   /* 1 = just cleared */
+    int         erase_done_flag;
     uint32_t    last_scan_ms;
 } dtc_state_t;
+
+typedef struct {
+    uint8_t  cursor;             /* 0..5 selected service item */
+    int      confirm_action;     /* -1 = none, 0..5 = confirming item */
+    uint32_t confirm_start_ms;
+    int      pro_unlocked;       /* 1 = timed 5-min Pro UDS/Write mode active */
+    uint32_t pro_expire_ms;
+    int      bus_mscan;          /* 0 = HS-CAN P6/14, 1 = MS-CAN P3/11 */
+    char     status_msg[36];     /* Last service action outcome */
+} service_state_t;
 
 typedef struct {
     int      has_speed;
@@ -57,18 +68,18 @@ void lcd_init_display(void);
 void lcd_set_madctl(uint8_t madctl, int invert);
 void lcd_show_banner(const char *title, const char *sub);
 
-/* view: 0 = CLUSTER, 1 = MONITOR, 2 = DTCS, 3 = WIRELESS */
+/* view: 0 = CLUSTER, 1 = MONITOR, 2 = DTCS, 3 = WIRELESS, 4 = SERVICE */
 void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
                    uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
                    uint32_t esr, uint8_t u6_r0b, int usb_ok, int muted,
                    const obd_live_t *obd, const dtc_state_t *dtcs,
-                   const esp32_status_t *esp);
+                   const esp32_status_t *esp, const service_state_t *svc);
 
 void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
                      uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
                      uint32_t esr, int usb_ok, int muted,
                      uint32_t last_id, int last_ext, const uint8_t *last_data, uint8_t last_dlc,
                      const obd_live_t *obd, const dtc_state_t *dtcs,
-                     const esp32_status_t *esp, uint32_t ms);
+                     const esp32_status_t *esp, const service_state_t *svc, uint32_t ms);
 
 #endif

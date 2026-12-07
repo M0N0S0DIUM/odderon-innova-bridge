@@ -576,21 +576,112 @@ def decode_uds19_dtc_payload(payload: bytes) -> list[dict[str, Any]]:
     return out
 
 
+STANDARD_UDS_DIDS: dict[int, str] = {
+    0xF187: "ecu_part_number",
+    0xF189: "ecu_software_version",
+    0xF18C: "ecu_serial_number",
+    0xF190: "vin",
+    0xF191: "ecu_hardware_number",
+    0xF194: "supplier_software_number",
+    0xF195: "supplier_software_version",
+    0xF197: "system_name",
+}
+
+UDS_NRC_DESCRIPTIONS: dict[int, str] = {
+    0x10: "generalReject",
+    0x11: "serviceNotSupported",
+    0x12: "subFunctionNotSupported",
+    0x13: "incorrectMessageLengthOrInvalidFormat",
+    0x14: "responseTooLong",
+    0x21: "busyRepeatRequest",
+    0x22: "conditionsNotCorrect",
+    0x24: "requestSequenceError",
+    0x31: "requestOutOfRange",
+    0x33: "securityAccessDenied",
+    0x35: "invalidKey",
+    0x36: "exceededNumberOfAttempts",
+    0x37: "requiredTimeDelayNotExpired",
+    0x70: "uploadDownloadNotAccepted",
+    0x72: "generalProgrammingFailure",
+    0x78: "requestCorrectlyReceivedResponsePending",
+    0x7E: "subFunctionNotSupportedInActiveSession",
+    0x7F: "serviceNotSupportedInActiveSession",
+}
+
+READONLY_UDS_SERVICES = frozenset({0x01, 0x03, 0x07, 0x09, 0x0A, 0x19, 0x22, 0x3E})
+ALLOWED_PRO_UDS_SERVICES = frozenset({0x04, 0x10, 0x11, 0x14, 0x2E, 0x2F, 0x31})
+
+
+def is_readonly_uds_request(req_bytes: bytes) -> bool:
+    """Return True iff req_bytes is a strictly read-only OBD-II/UDS diagnostic request."""
+    if not req_bytes:
+        return False
+    svc = req_bytes[0]
+    if svc == 0x19:
+        return len(req_bytes) >= 2 and req_bytes[1] in (0x01, 0x02, 0x0A)
+    return svc in READONLY_UDS_SERVICES
+
+
+def decode_uds_response(req_svc: int, payload: bytes) -> dict[str, Any]:
+    """Decode an ISO 14229 positive (svc+0x40) or negative (0x7F) UDS response."""
+    if len(payload) >= 3 and payload[0] == 0x7F:
+        nrc = payload[2]
+        return {
+            "positive": False,
+            "requested_service": f"0x{payload[1]:02x}",
+            "nrc_hex": f"0x{nrc:02x}",
+            "nrc_name": UDS_NRC_DESCRIPTIONS.get(nrc, "unknownNRC"),
+            "raw_hex": payload.hex(),
+        }
+    pos_sid = (req_svc + 0x40) & 0xFF
+    data = payload[1:] if payload and payload[0] == pos_sid else payload
+    printable = "".join(chr(b) if 32 <= b <= 126 else "." for b in data)
+    out: dict[str, Any] = {
+        "positive": bool(payload and payload[0] == pos_sid),
+        "response_sid": f"0x{payload[0]:02x}" if payload else None,
+        "raw_hex": payload.hex(),
+    }
+    if data and sum(32 <= b <= 126 for b in data) >= max(3, len(data) // 2):
+        out["ascii"] = printable.strip(". ")
+    return out
+
+
+def decode_uds22_did_payload(payload: bytes) -> dict[str, Any] | None:
+    """Decode an ISO 14229 UDS 0x62 (ReadDataByIdentifier) positive response."""
+    if len(payload) < 4 or payload[0] != 0x62:
+        return None
+    did = (payload[1] << 8) | payload[2]
+    val = payload[3:]
+    ascii_str = val.decode("ascii", errors="replace").strip("\x00 ")
+    is_printable = bool(val) and all(32 <= b <= 126 or b == 0 for b in val)
+    return {
+        "did": f"0x{did:04x}",
+        "name": STANDARD_UDS_DIDS.get(did, f"did_0x{did:04x}"),
+        "raw_hex": val.hex(),
+        "ascii": ascii_str if is_printable and ascii_str else None,
+    }
+
+
 def _isotp_query_id(
     client: OdderonSlcanClient,
     tx_id: int,
     extended_29bit: bool,
     req_bytes: bytes,
     wait_s: float = 0.25,
+    allow_write: bool = False,
 ) -> dict[str, bytes]:
-    """Send a strictly read-only OBD-II / UDS 0x19 query to a specific CAN ID with ISO-TP FC."""
-    if not req_bytes or req_bytes[0] not in (0x01, 0x03, 0x07, 0x09, 0x0A, 0x19):
-        raise ValueError("Refusing non-read-only OBD-II/UDS service")
-    if req_bytes[0] == 0x19 and (len(req_bytes) < 2 or req_bytes[1] not in (0x01, 0x02, 0x0A)):
-        raise ValueError("Refusing non-read-only UDS 0x19 subfunction")
+    """Send an OBD-II / UDS query to a specific CAN ID with ISO-TP FC reassembly."""
+    if not req_bytes or len(req_bytes) > 7:
+        raise ValueError("UDS single-frame request must be 1..7 bytes")
+    svc = req_bytes[0]
+    if not is_readonly_uds_request(req_bytes):
+        if not allow_write or svc not in ALLOWED_PRO_UDS_SERVICES:
+            raise PermissionError(
+                f"Refusing non-read-only UDS service 0x{svc:02x} without explicit allow_write=True"
+            )
     pad = bytes([len(req_bytes)]) + req_bytes + bytes([0x55] * (7 - len(req_bytes)))
     req_slcan = f"T{tx_id:08X}8{pad.hex().upper()}" if extended_29bit else f"t{tx_id:03X}8{pad.hex().upper()}"
-    exp_pos = req_bytes[0] + 0x40
+    exp_pos = (svc + 0x40) & 0xFF
 
     client._drain()
     os.write(client.fd, (req_slcan + "\r").encode("ascii"))
@@ -606,7 +697,9 @@ def _isotp_query_id(
                 continue
             ptype = fr.data[0] >> 4
             ecu_key = f"0x{fr.can_id:08x}" if fr.extended else f"0x{fr.can_id:03x}"
-            if ptype == 0 and fr.data[1] == exp_pos:
+            if ptype == 0 and (
+                fr.data[1] == exp_pos or (fr.data[1] == 0x7F and len(fr.data) >= 4 and fr.data[2] == svc)
+            ):
                 flen = fr.data[0] & 0x0F
                 reassembled[ecu_key] = bytes(fr.data[1 : 1 + flen])
             elif ptype == 1 and len(fr.data) >= 3 and fr.data[2] == exp_pos:
@@ -693,9 +786,125 @@ def scan_all_systems_readonly(
         }
 
 
+def read_ecu_info_uds22(
+    dids: list[int] | None = None,
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    mscan: bool = False,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Read-only ISO 14229 UDS 0x22 (ReadDataByIdentifier) sweep across ECUs."""
+    query_dids = dids if dids else [0xF190, 0xF187, 0xF189, 0xF18C, 0xF191, 0xF197]
+    by_ecu: dict[str, list[dict[str, Any]]] = {}
+    with OdderonSlcanClient(port) as c:
+        c.send_cmd("C")
+        c.send_cmd("U1" if mscan else "U0")
+        br_cmd = "S4" if bitrate == 125000 else ("S5" if bitrate == 250000 else "S6")
+        c.send_cmd(br_cmd)
+        if "\x07" in c.send_cmd("O"):
+            raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+
+        func_id = 0x18DB33F1 if extended_29bit else 0x7DF
+        for did in query_dids:
+            req = bytes([0x22, (did >> 8) & 0xFF, did & 0xFF])
+            for ecu, payload in _isotp_query_id(c, func_id, extended_29bit, req, wait_s=0.22).items():
+                dec = decode_uds22_did_payload(payload)
+                if dec is not None:
+                    by_ecu.setdefault(ecu, []).append(dec)
+
+        if mscan:
+            c.send_cmd("C")
+            c.send_cmd("U0")
+
+        return {
+            "port": c.port,
+            "mode": "uds22_readonly",
+            "bus": "mscan_p3_11" if mscan else "hscan_p6_14",
+            "bitrate": bitrate,
+            "extended_29bit": extended_29bit,
+            "dids_queried": [f"0x{d:04x}" for d in query_dids],
+            "ecu_count": len(by_ecu),
+            "by_ecu": by_ecu,
+        }
+
+
+def send_uds_command(
+    tx_id: int,
+    payload: bytes,
+    bitrate: int = 500000,
+    mscan: bool = False,
+    wait_s: float = 0.35,
+    allow_write: bool = False,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Send an ISO 14229 UDS diagnostic request to tx_id (11-bit or 29-bit).
+
+    Read-only services (0x01/0x03/0x07/0x09/0x0A/0x19[01,02,0A]/0x22/0x3E) work immediately.
+    Write/control services (0x04/0x10/0x11/0x14/0x2E/0x2F/0x31) require BOTH:
+      1. allow_write=True (--i-understand-risks) on the host CLI, AND
+      2. Physical Pro Write unlock on the 5310's own buttons (View 4 SERVICE -> 5. PRO WRITE MODE).
+    """
+    if not payload or len(payload) > 7:
+        raise ValueError("UDS payload must be 1..7 bytes")
+    readonly = is_readonly_uds_request(payload)
+    if not readonly:
+        if not allow_write:
+            raise PermissionError(
+                f"Refusing write/control UDS service 0x{payload[0]:02x} without allow_write=True (--i-understand-risks)"
+            )
+        if payload[0] not in ALLOWED_PRO_UDS_SERVICES:
+            raise PermissionError(f"Unsupported UDS service 0x{payload[0]:02x}")
+
+    extended = tx_id > 0x7FF
+    with OdderonSlcanClient(port) as c:
+        if not readonly:
+            st_raw = c.send_cmd("?")
+            st = json.loads(st_raw) if st_raw.startswith("{") else {}
+            if not st.get("pro_unlocked"):
+                raise RuntimeError(
+                    "5310 is locked in READ-ONLY mode! On the 5310 screen: open View 4 (SERVICE) -> "
+                    "5. PRO WRITE MODE -> press ENTER to confirm unlock (parked only, 5-min auto-lock)."
+                )
+        c.send_cmd("C")
+        c.send_cmd("U1" if mscan else "U0")
+        br_cmd = "S4" if bitrate == 125000 else ("S5" if bitrate == 250000 else "S6")
+        c.send_cmd(br_cmd)
+        if "\x07" in c.send_cmd("O"):
+            raise RuntimeError("Failed to open CAN1 (is 12V OBD-II power ON?)")
+
+        raw_resps = _isotp_query_id(
+            c, tx_id, extended, payload, wait_s=wait_s, allow_write=allow_write
+        )
+        decoded = {
+            ecu: decode_uds_response(payload[0], raw)
+            for ecu, raw in sorted(raw_resps.items())
+        }
+        if mscan:
+            c.send_cmd("C")
+            c.send_cmd("U0")
+
+        return {
+            "port": c.port,
+            "tx_id": f"0x{tx_id:08x}" if extended else f"0x{tx_id:03x}",
+            "extended_29bit": extended,
+            "request_hex": payload.hex(),
+            "readonly": readonly,
+            "bus": "mscan_p3_11" if mscan else "hscan_p6_14",
+            "bitrate": bitrate,
+            "responses": decoded,
+        }
+
+
 def set_5310_view(view: str, port: str | None = None) -> dict[str, Any]:
-    """Switch the 5310's TFT LCD between 'cluster', 'monitor', 'dtcs', 'wireless', or 'toggle'."""
-    code = {"cluster": "W0", "monitor": "W1", "dtcs": "W2", "wireless": "W3", "toggle": "WT"}[view]
+    """Switch the 5310's TFT LCD between 'cluster', 'monitor', 'dtcs', 'wireless', 'service', or 'toggle'."""
+    code = {
+        "cluster": "W0",
+        "monitor": "W1",
+        "dtcs": "W2",
+        "wireless": "W3",
+        "service": "W4",
+        "toggle": "WT",
+    }[view]
     with OdderonSlcanClient(port) as c:
         resp = c.send_cmd(code)
         return {"port": c.port, "requested": view, "response": resp}

@@ -1,22 +1,23 @@
-/* Clean-room Odderon CAN / Read-Only OBD-II & Wireless ELM327 Firmware (v0.6)
+/* Clean-room Odderon CAN / OBD-II / UDS & Wireless ELM327 Firmware (v0.8)
  * for Innova 5310 CarScan Inspector (STM32F427ZIT6 + CARMD 52-1001-L + ESP32-WROOM-32D).
  *
  * Verified PCB Hardware Map (3100RS_3150RS_5310_5410_5034_REVC):
  *   - HSE Crystal : 8.000 MHz (Y2) -> SYSCLK 168 MHz, APB1 42 MHz, APB2 84 MHz, USB 48 MHz
  *   - USB-C       : PB14 (OTG_HS_DM, AF12), PB15 (OTG_HS_DP, AF12) -> Linux /dev/ttyACM*
  *   - U6 CARMD    : SPI1 (PB3 SCK, PA6 MISO, PA7 MOSI, AF5; PE3 CS), 16-bit Mode 0
- *   - CAN1        : PA11 (CAN1_RX, AF9), PA12 (CAN1_TX, AF9), 500k (0x00380005) / 250k (0x0038000B)
+ *   - CAN1        : PA11 (CAN1_RX, AF9), PA12 (CAN1_TX, AF9), 500k / 250k / 125k
  *   - TFT LCD     : 320x240 8-bit 8080 FMC_NE3 (PG10/PF0/PD0,1,4,5,14,15/PE7..10), PD3 RST, PC7 BL
  *   - ESP32 WiFi+BLE : USART6 (PG14 TX, PG9 RX @ 115200, AF8), PG2 EN
  *   - Status LEDs : PG12 (Left Green), PG13 (Middle Yellow), PF14 (Right Red) — all active-low
- *   - Buzzer      : PF7 (square-wave piezo)
- *   - 9 Buttons   : PF2(ERASE/MUTE), PD13(S/WIFI), PF3(FF/DTC), PF5(UP), PF1(ENTER),
- *                   PF4(DOWN), PF6(LINK/WIFI-TOGGLE), PG0(M/MON), PF15(LD/CLUSTER)
+ *   - Buzzer      : PF7 (active-low piezo, idles HIGH)
+ *   - 9 Buttons   : PF2(ERASE/LOCK), PD13(S/WIFI), PF3(FF/DTC), PF5(UP), PF1(ENTER),
+ *                   PF4(DOWN), PF6(LINK/WIFI-TOGGLE), PG0(M/MON<->SVC), PF15(LD/CLUSTER)
  *
- * Hard Safety Architecture:
- *   - Strictly READ-ONLY on vehicles across ALL transports (USB SLCAN, Wi-Fi ELM327, BLE ELM327,
- *     and Standalone Auto-OBD). Only Modes 01/03/07/09/0A and ISO-TP Flow Control (0x30) are
- *     permitted. Mode 04 (Clear DTCs), UDS writes, and arbitrary CAN TX are always blocked.
+ * Safety Architecture:
+ *   - ALWAYS boots strictly READ-ONLY (OBD Modes 01/03/07/09/0A + UDS 0x19/0x22 + ISO-TP FC).
+ *   - Service & Bidirectional UDS/Write features (Mode 04, UDS 10/11/14/2E/2F/31/3E, raw CAN TX)
+ *     require explicit physical 2-step confirmation on the 5310 buttons, enforce a parked-only
+ *     (speed == 0) interlock, light warning LEDs + red header badge, and auto-relock after 5 min.
  */
 
 #include "usb_cdc.h"
@@ -103,12 +104,13 @@ static int      g_last_rx_ext = 0;
 static uint8_t  g_last_rx_data[8];
 static uint8_t  g_last_rx_dlc = 0;
 
-static obd_live_t  g_obd;
-static dtc_state_t g_dtcs;
+static obd_live_t      g_obd;
+static dtc_state_t     g_dtcs;
+static service_state_t g_svc;
 
 /* UI & Hardware Control State */
-static int      g_ui_view = 0;         /* 0=Cluster, 1=Monitor, 2=DTCs, 3=Wireless */
-static int      g_muted = 0;           /* 1=buzzer muted (toggled by Red ERASE btn PF2) */
+static int      g_ui_view = 0;         /* 0=Cluster, 1=Monitor, 2=DTCs, 3=Wireless, 4=Service */
+static int      g_muted = 0;           /* 1=buzzer muted */
 static int      g_auto_obd = 0;        /* 1=standalone read-only Mode 01 polling active */
 static int      g_host_control = 0;    /* 1=USB SLCAN host owns CAN1 */
 static uint8_t  g_proto_idx = 0;       /* 0=500k/29b, 1=500k/11b, 2=250k/29b, 3=250k/11b */
@@ -121,6 +123,22 @@ static int      g_car_linked_beeped = 0;
 static int      g_elm_echo = 0;
 static int      g_elm_headers = 0;
 static int      g_elm_spaces = 1;
+static uint32_t g_elm_tx_id = 0;       /* 0 = default functional broadcast, else ATSH override */
+static int      g_elm_tx_ext = 0;
+
+static void set_svc_status(const char *msg) {
+    int i = 0;
+    for (; msg[i] && i < 35; i++) g_svc.status_msg[i] = msg[i];
+    g_svc.status_msg[i] = '\0';
+}
+
+static int is_vehicle_parked(void) {
+    return !(g_obd.has_speed && g_obd.speed_kph > 0);
+}
+
+static int is_pro_write_active(void) {
+    return g_svc.pro_unlocked && is_vehicle_parked() && ((int32_t)(g_svc.pro_expire_ms - g_ms) > 0);
+}
 
 static void gpio_set_mode(GPIO_TypeDef *g, uint32_t pin, uint32_t mode) {
     g->MODER = (g->MODER & ~(3UL << (pin * 2U))) | (mode << (pin * 2U));
@@ -266,9 +284,14 @@ static int can1_open(int mode, uint32_t bitrate) {
 
 static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
     if (g_can_open != 2) return 0;
-    if (dlc < 2 || dlc > 8) return 0;
+    if (dlc > 8) return 0;
 
-    /* Standard read-only OBD-II Modes 01/03/07/09/0A on functional or physical IDs */
+    /* Timed hardware-unlocked Pro Write Mode (parked-only interlock enforced) */
+    if (is_pro_write_active()) return 1;
+
+    if (dlc < 2) return 0;
+
+    /* Standard read-only OBD-II Modes 01/03/07/09/0A & UDS 0x19/0x22 on diagnostic IDs */
     uint8_t pci_len = d[0], svc = d[1];
     int is_std_diag_id = (!ext && id >= 0x700UL && id <= 0x7FFUL) ||
                          (ext && (id == 0x18DB33F1UL || (id & 0xFFFF00FFUL) == 0x18DA00F1UL));
@@ -276,8 +299,12 @@ static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const u
         if (svc == 0x01 || svc == 0x03 || svc == 0x07 || svc == 0x09 || svc == 0x0A) {
             return 1;
         }
-        /* Allow strictly read-only ISO 14229 UDS 0x19 (ReadDTCInformation: subfunc 0x01/0x02/0x0A) */
+        /* Strictly read-only ISO 14229 UDS 0x19 (ReadDTCInformation: subfunc 0x01/0x02/0x0A) */
         if (svc == 0x19 && dlc >= 3 && (d[2] == 0x01 || d[2] == 0x02 || d[2] == 0x0A)) {
+            return 1;
+        }
+        /* Strictly read-only ISO 14229 UDS 0x22 (ReadDataByIdentifier) */
+        if (svc == 0x22 && dlc >= 4 && pci_len >= 3) {
             return 1;
         }
         return 0;
@@ -426,7 +453,9 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
                              obd_resp_t *out, int max_out, uint32_t wait_ms) {
     if (req_len < 1 || req_len > 7) return 0;
     uint8_t svc = req_bytes[0];
-    if (svc != 0x01 && svc != 0x03 && svc != 0x07 && svc != 0x09 && svc != 0x0A && svc != 0x19) return 0;
+    int is_ro_svc = (svc == 0x01 || svc == 0x03 || svc == 0x07 || svc == 0x09 || svc == 0x0A || svc == 0x19 || svc == 0x22);
+    int is_pro_svc = (svc == 0x04 || svc == 0x10 || svc == 0x11 || svc == 0x14 || svc == 0x2E || svc == 0x2F || svc == 0x31 || svc == 0x3E);
+    if (!is_ro_svc && !(is_pro_svc && is_pro_write_active())) return 0;
 
     uint8_t frame[8] = { req_len, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 };
     for (uint8_t i = 0; i < req_len; i++) frame[1 + i] = req_bytes[i];
@@ -460,7 +489,7 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
         if (dlc < 2) continue;
         uint8_t ptype = (uint8_t)(d[0] >> 4);
 
-        if (ptype == 0 && d[1] == exp_pos) {
+        if (ptype == 0 && (d[1] == exp_pos || (d[1] == 0x7F && dlc >= 4 && d[2] == svc))) {
             uint8_t flen = (uint8_t)(d[0] & 0x0FU);
             if (flen > 7) flen = 7;
             if (n_out < max_out) {
@@ -544,7 +573,7 @@ static void run_readonly_dtc_scan(void) {
                     g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
                     usb_cdc_is_configured(), g_muted,
                     g_last_rx_id, g_last_rx_ext, g_last_rx_data, g_last_rx_dlc,
-                    &g_obd, &g_dtcs, esp32_get_status(), g_ms);
+                    &g_obd, &g_dtcs, esp32_get_status(), &g_svc, g_ms);
 
     int prev_open = g_can_open;
     g_can_mscan = 0; /* HS-CAN pins 6 & 14 */
@@ -621,10 +650,14 @@ static void run_readonly_dtc_scan(void) {
 /* ---- Two-Step Hardware-Confirmed Safe DTC Clear (ONLY callable via physical ERASE + ENTER) ---- */
 static void execute_confirmed_dtc_clear(void) {
     g_dtcs.confirm_erase = 0;
+    if (!is_vehicle_parked()) {
+        set_svc_status("DENIED: VEHICLE MUST BE PARKED");
+        buzzer_alert();
+        return;
+    }
     int prev_open = g_can_open;
-    g_can_mscan = 0;
     if (!g_can_open && ((GPIOA->IDR >> 11) & 1U)) {
-        uint32_t br = (g_proto_idx >= 2) ? 250000U : 500000U;
+        uint32_t br = g_can_mscan ? 125000U : ((g_proto_idx >= 2) ? 250000U : 500000U);
         can1_open(4, br);
     }
     if (g_can_open == 2) {
@@ -636,9 +669,13 @@ static void execute_confirmed_dtc_clear(void) {
 
         /* 2. Standard ISO 14229 UDS 0x14 FF FF FF (ClearDiagnosticInformation) to discovered ECUs */
         uint8_t clr14[8] = { 0x04, 0x14, 0xFF, 0xFF, 0xFF, 0x55, 0x55, 0x55 };
-        for (uint8_t i = 0; i < g_uds_found_cnt; i++) {
-            if (can1_tx_raw(g_uds_found_ids[i], g_uds_found_ext[i], 8, clr14)) g_tx_frames++;
-            delay_us(25000);
+        if (g_uds_found_cnt > 0) {
+            for (uint8_t i = 0; i < g_uds_found_cnt; i++) {
+                if (can1_tx_raw(g_uds_found_ids[i], g_uds_found_ext[i], 8, clr14)) g_tx_frames++;
+                delay_us(25000);
+            }
+        } else {
+            if (can1_tx_raw(ext29 ? 0x18DB33F1UL : 0x7DFUL, ext29, 8, clr14)) g_tx_frames++;
         }
     }
     if (!prev_open && !g_auto_obd) can1_close();
@@ -646,7 +683,161 @@ static void execute_confirmed_dtc_clear(void) {
     g_dtcs.stored_cnt = 0; g_dtcs.pending_cnt = 0; g_dtcs.uds_cnt = 0;
     g_dtcs.total_listed = 0; g_dtcs.scroll_top = 0; g_dtcs.mil_on = 0;
     g_dtcs.erase_done_flag = 1;
+    set_svc_status("DTCS CLEARED (MODE 04 + UDS 14)");
     buzzer_chime();
+}
+
+/* ---- Service Menu Confirmed Action Dispatcher (View 4) ---- */
+static void execute_service_action(int action) {
+    g_svc.confirm_action = -1;
+
+    if (action == 0) {
+        execute_confirmed_dtc_clear();
+        return;
+    }
+
+    if (action == 5) {
+        /* Switch U6 CAN Bus Mux: HS-CAN (Pins 6&14 @ 500k) <-> MS-CAN (Pins 3&11 @ 125k) */
+        g_can_mscan ^= 1;
+        g_svc.bus_mscan = g_can_mscan;
+        g_can_bitrate = g_can_mscan ? 125000U : 500000U;
+        if (g_can_open) {
+            int m = g_can_open;
+            can1_close();
+            can1_open(m, g_can_bitrate);
+        } else {
+            u6_init_hscan();
+        }
+        set_svc_status(g_can_mscan ? "BUS: MS-CAN P3/11 (125K)" : "BUS: HS-CAN P6/14 (500K)");
+        buzzer_chime();
+        return;
+    }
+
+    if (action == 3) {
+        /* Read-Only UDS 0x22 ECU Info (VIN F190 / SW F189) */
+        int prev_open = g_can_open;
+        if (!g_can_open && ((GPIOA->IDR >> 11) & 1U)) {
+            uint32_t br = g_can_mscan ? 125000U : ((g_proto_idx >= 2) ? 250000U : 500000U);
+            can1_open(4, br);
+        }
+        int found = 0;
+        if (g_can_open == 2) {
+            int ext29 = ((g_proto_idx & 1U) == 0U);
+            obd_resp_t resps[4];
+            uint8_t req_vin[3] = { 0x22, 0xF1, 0x90 };
+            int n = obd_query_sync(req_vin, 3, ext29, resps, 4, 150);
+            if (n == 0) {
+                n = obd_query_sync(req_vin, 3, ext29 ^ 1, resps, 4, 150);
+            }
+            for (int r = 0; r < n && !found; r++) {
+                if (resps[r].len >= 10 && resps[r].payload[0] == 0x62 && resps[r].payload[1] == 0xF1 && resps[r].payload[2] == 0x90) {
+                    char vmsg[36];
+                    vmsg[0] = 'V'; vmsg[1] = 'I'; vmsg[2] = 'N'; vmsg[3] = ':'; vmsg[4] = ' ';
+                    int p = 5;
+                    for (uint8_t i = 3; i < resps[r].len && p < 35; i++) {
+                        uint8_t ch = resps[r].payload[i];
+                        if (ch >= 32 && ch <= 126) vmsg[p++] = (char)ch;
+                    }
+                    vmsg[p] = '\0';
+                    set_svc_status(vmsg);
+                    found = 1;
+                }
+            }
+            if (!found) {
+                uint8_t req_sw[3] = { 0x22, 0xF1, 0x89 };
+                n = obd_query_sync(req_sw, 3, ext29, resps, 4, 150);
+                for (int r = 0; r < n && !found; r++) {
+                    if (resps[r].len >= 5 && resps[r].payload[0] == 0x62) {
+                        char smsg[36];
+                        smsg[0] = 'E'; smsg[1] = 'C'; smsg[2] = 'U'; smsg[3] = ' ';
+                        smsg[4] = 'S'; smsg[5] = 'W'; smsg[6] = ':'; smsg[7] = ' ';
+                        int p = 8;
+                        for (uint8_t i = 3; i < resps[r].len && p < 35; i++) {
+                            uint8_t ch = resps[r].payload[i];
+                            if (ch >= 32 && ch <= 126) smsg[p++] = (char)ch;
+                        }
+                        smsg[p] = '\0';
+                        set_svc_status(smsg);
+                        found = 1;
+                    }
+                }
+            }
+        }
+        if (!prev_open && !g_auto_obd) can1_close();
+        if (!found) set_svc_status("UDS 22: NO ECU REPLY (PLUG IN CAR)");
+        buzzer_chime();
+        return;
+    }
+
+    /* Actions 1, 2, 4 require vehicle to be parked (speed == 0) */
+    if (!is_vehicle_parked()) {
+        set_svc_status("DENIED: VEHICLE MUST BE PARKED!");
+        buzzer_alert();
+        return;
+    }
+
+    if (action == 4) {
+        /* Toggle 5-Minute Timed Pro Write Unlock */
+        if (g_svc.pro_unlocked) {
+            g_svc.pro_unlocked = 0;
+            set_svc_status("LOCKED BACK TO READ-ONLY");
+            buzzer_click();
+        } else {
+            g_svc.pro_unlocked = 1;
+            g_svc.pro_expire_ms = g_ms + 300000U; /* 5 minutes */
+            set_svc_status("PRO WRITE UNLOCKED (5M TIMER)");
+            buzzer_alert();
+        }
+        return;
+    }
+
+    int prev_open = g_can_open;
+    if (!g_can_open && ((GPIOA->IDR >> 11) & 1U)) {
+        uint32_t br = g_can_mscan ? 125000U : ((g_proto_idx >= 2) ? 250000U : 500000U);
+        can1_open(4, br);
+    }
+
+    if (g_can_open != 2) {
+        set_svc_status("NO 12V / CAN BUS LINK");
+        buzzer_alert();
+        return;
+    }
+
+    int ext29 = ((g_proto_idx & 1U) == 0U);
+    if (action == 1) {
+        /* UDS 0x11 0x03 Soft Reset */
+        uint8_t rst[8] = { 0x02, 0x11, 0x03, 0x55, 0x55, 0x55, 0x55, 0x55 };
+        if (g_uds_found_cnt > 0) {
+            for (uint8_t i = 0; i < g_uds_found_cnt; i++) {
+                if (can1_tx_raw(g_uds_found_ids[i], g_uds_found_ext[i], 8, rst)) g_tx_frames++;
+                delay_us(25000);
+            }
+        } else {
+            if (can1_tx_raw(ext29 ? 0x18DB33F1UL : 0x7DFUL, ext29, 8, rst)) g_tx_frames++;
+        }
+        set_svc_status("UDS 11 03 SOFT RESET SENT");
+        buzzer_alert();
+    } else if (action == 2) {
+        /* UDS 0x10 0x03 Extended Diagnostic Session + 0x3E 0x00 TesterPresent */
+        uint8_t ext_ses[8] = { 0x02, 0x10, 0x03, 0x55, 0x55, 0x55, 0x55, 0x55 };
+        uint8_t tp[8]      = { 0x02, 0x3E, 0x00, 0x55, 0x55, 0x55, 0x55, 0x55 };
+        if (g_uds_found_cnt > 0) {
+            for (uint8_t i = 0; i < g_uds_found_cnt; i++) {
+                if (can1_tx_raw(g_uds_found_ids[i], g_uds_found_ext[i], 8, ext_ses)) g_tx_frames++;
+                delay_us(15000);
+                if (can1_tx_raw(g_uds_found_ids[i], g_uds_found_ext[i], 8, tp)) g_tx_frames++;
+                delay_us(15000);
+            }
+        } else {
+            if (can1_tx_raw(ext29 ? 0x18DB33F1UL : 0x7DFUL, ext29, 8, ext_ses)) g_tx_frames++;
+            delay_us(20000);
+            if (can1_tx_raw(ext29 ? 0x18DB33F1UL : 0x7DFUL, ext29, 8, tp)) g_tx_frames++;
+        }
+        set_svc_status("UDS 10 03 EXT SESSION + 3E SENT");
+        buzzer_chime();
+    }
+
+    if (!prev_open && !g_auto_obd) can1_close();
 }
 
 /* ---- Read-Only Wireless ELM327 v1.5 + SLCAN Command Engine (Wi-Fi TCP:35000 & BLE 0xFFE9) ---- */
@@ -670,7 +861,9 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
 
     if (cmd[0] == '?') {
         /* Compact JSON status snapshot over Wi-Fi/BLE */
-        const char *hdr = "{\"fw\":\"odderon-5310-0.6\",\"ro\":true,\"rx\":";
+        const char *hdr = is_pro_write_active()
+            ? "{\"fw\":\"odderon-5310-0.8\",\"ro\":false,\"rx\":"
+            : "{\"fw\":\"odderon-5310-0.8\",\"ro\":true,\"rx\":";
         while (*hdr && rp < 120) reply[rp++] = *hdr++;
         char nbuf[12]; int n = 0; uint32_t v = g_rx_frames;
         if (v == 0) nbuf[n++] = '0';
@@ -687,11 +880,28 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         const char *body = "OK";
         if (cmd[2] == 'Z' || cmd[2] == 'I') {
             body = "ELM327 v1.5";
-            g_elm_echo = 0; g_elm_headers = 0; g_elm_spaces = 1;
+            g_elm_echo = 0; g_elm_headers = 0; g_elm_spaces = 1; g_elm_tx_id = 0;
+        } else if (cmd[2] == 'D' && cmd[3] == '\0') {
+            g_elm_echo = 0; g_elm_headers = 0; g_elm_spaces = 1; g_elm_tx_id = 0;
         } else if (cmd[2] == 'E') {
             g_elm_echo = (cmd[3] == '1');
         } else if (cmd[2] == 'H') {
             g_elm_headers = (cmd[3] == '1');
+        } else if (cmd[2] == 'S' && cmd[3] == 'H') {
+            /* ATSH xxx (11-bit) or ATSH xxxxxxxx (29-bit) custom physical ECU header */
+            int hlen = len - 4;
+            if (hlen == 3 || hlen == 8) {
+                uint32_t hid = 0; int ok = 1;
+                for (int i = 0; i < hlen; i++) {
+                    int nib = hex_nibble(cmd[4 + i]);
+                    if (nib < 0) { ok = 0; break; }
+                    hid = (hid << 4) | (uint32_t)nib;
+                }
+                if (ok) { g_elm_tx_id = hid; g_elm_tx_ext = (hlen == 8); }
+                else body = "?";
+            } else {
+                g_elm_tx_id = 0;
+            }
         } else if (cmd[2] == 'S' && cmd[3] != 'P') {
             g_elm_spaces = (cmd[3] != '0');
         } else if (cmd[2] == 'S' && cmd[3] == 'P') {
@@ -722,7 +932,7 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         return;
     }
 
-    /* Parse hex OBD-II request bytes (e.g. "010C", "010D", "015B", "03", "07", "0902", "0A") */
+    /* Parse hex OBD-II / UDS request bytes */
     uint8_t req[8];
     uint8_t rlen = 0;
     for (int i = 0; i + 1 < len && rlen < 7; i += 2) {
@@ -731,8 +941,13 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         req[rlen++] = (uint8_t)((hi << 4) | lo);
     }
 
-    /* Strictly READ-ONLY filter: reject Mode 04 / UDS writes / malformed */
-    if (rlen == 0 || (req[0] != 0x01 && req[0] != 0x03 && req[0] != 0x07 && req[0] != 0x09 && req[0] != 0x0A)) {
+    /* Safety filter: READ-ONLY by default; write/control UDS allowed ONLY when physically unlocked */
+    int is_ro_req = (rlen > 0) && (req[0] == 0x01 || req[0] == 0x03 || req[0] == 0x07
+                                   || req[0] == 0x09 || req[0] == 0x0A || req[0] == 0x19 || req[0] == 0x22);
+    int is_pro_req = (rlen > 0) && (req[0] == 0x04 || req[0] == 0x10 || req[0] == 0x11
+                                    || req[0] == 0x14 || req[0] == 0x2E || req[0] == 0x2F
+                                    || req[0] == 0x31 || req[0] == 0x3E);
+    if (!is_ro_req && !(is_pro_req && is_pro_write_active())) {
         g_tx_blocked++;
         g_blocked_flash_ms = g_ms;
         esp32_send_reply(chan, link, "?\r\r>", 4);
@@ -741,7 +956,7 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
 
     int prev_open = g_can_open;
     if (!g_can_open) {
-        uint32_t br = (g_proto_idx >= 2) ? 250000U : 500000U;
+        uint32_t br = g_can_mscan ? 125000U : ((g_proto_idx >= 2) ? 250000U : 500000U);
         if (!can1_open(4, br)) {
             esp32_send_reply(chan, link, "UNABLE TO CONNECT\r\r>", 20);
             return;
@@ -750,18 +965,23 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
 
     int ext29 = ((g_proto_idx & 1U) == 0U);
     obd_resp_t resps[4];
-    int n = obd_query_sync(req, rlen, ext29, resps, 4, 150);
-    if (n == 0) {
-        /* Auto-fallback across all 4 CAN protocols (500k 29b/11b, 250k 29b/11b) */
-        for (uint8_t try_i = 0; try_i < 4 && n == 0; try_i++) {
-            uint8_t p = (uint8_t)((g_proto_idx + 1U + try_i) & 3U);
-            uint32_t br = (p >= 2) ? 250000U : 500000U;
-            if (br != g_can_bitrate) {
-                can1_close();
-                if (!can1_open(4, br)) continue;
+    int n = 0;
+    if (g_elm_tx_id != 0) {
+        n = obd_query_id_sync(g_elm_tx_id, g_elm_tx_ext, req, rlen, resps, 4, 160);
+    } else {
+        n = obd_query_sync(req, rlen, ext29, resps, 4, 150);
+        if (n == 0 && !g_can_mscan) {
+            /* Auto-fallback across all 4 CAN protocols (500k 29b/11b, 250k 29b/11b) */
+            for (uint8_t try_i = 0; try_i < 4 && n == 0; try_i++) {
+                uint8_t p = (uint8_t)((g_proto_idx + 1U + try_i) & 3U);
+                uint32_t br = (p >= 2) ? 250000U : 500000U;
+                if (br != g_can_bitrate) {
+                    can1_close();
+                    if (!can1_open(4, br)) continue;
+                }
+                n = obd_query_sync(req, rlen, ((p & 1U) == 0U), resps, 4, 120);
+                if (n > 0) g_proto_idx = p;
             }
-            n = obd_query_sync(req, rlen, ((p & 1U) == 0U), resps, 4, 120);
-            if (n > 0) g_proto_idx = p;
         }
     }
 
@@ -794,10 +1014,13 @@ static void emit_status_json(void) {
     g_u6_status = u6_read_reg(0x0B);
     for (uint8_t r = 0; r < 8; r++) g_u6_regs[r] = u6_read_reg(r);
     const esp32_status_t *esp = esp32_get_status();
-    static const char *VNAMES[4] = { "cluster", "monitor", "dtcs", "wireless" };
-    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.7\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
-    usb_cdc_puts(g_auto_obd ? "auto_obd" : (g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly")));
-    usb_cdc_puts("\",\"view\":\""); usb_cdc_puts(VNAMES[g_ui_view & 3]);
+    static const char *VNAMES[5] = { "cluster", "monitor", "dtcs", "wireless", "service" };
+    int vi = (g_ui_view >= 0 && g_ui_view < 5) ? g_ui_view : 0;
+    int pro = is_pro_write_active();
+    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.8\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
+    usb_cdc_puts(pro ? "pro_write" : (g_auto_obd ? "auto_obd" : (g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly"))));
+    usb_cdc_puts("\",\"pro_unlocked\":"); usb_cdc_puts(pro ? "true" : "false");
+    usb_cdc_puts(",\"view\":\""); usb_cdc_puts(VNAMES[vi]);
     usb_cdc_puts("\",\"bus\":\""); usb_cdc_puts(g_can_mscan ? "mscan_p3_11" : "hscan_p6_14");
     usb_cdc_puts("\",\"wireless\":\"");
     usb_cdc_puts(esp->state == ESP_READY ? "ready" : (esp->state == ESP_OFF ? "off" : "starting"));
@@ -863,11 +1086,13 @@ static void stop_auto_obd_for_host(void) {
 }
 
 static void switch_view(int v) {
-    g_ui_view = v & 3;
+    while (v < 0) v += 5;
+    g_ui_view = v % 5;
+    g_svc.confirm_action = -1;
     lcd_draw_view(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
                   g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
                   (uint8_t)(g_u6_status & 0xFFU), usb_cdc_is_configured(), g_muted,
-                  &g_obd, &g_dtcs, esp32_get_status());
+                  &g_obd, &g_dtcs, esp32_get_status(), &g_svc);
 }
 
 static void handle_slcan_line(const char *s, int len) {
@@ -885,8 +1110,8 @@ static void handle_slcan_line(const char *s, int len) {
     } else if (c == 'U' && len >= 2) {
         /* Switch U6 OBD-II CAN mux: U0 = HS-CAN (pins 6&14), U1 = MS-CAN (pins 3&11) */
         stop_auto_obd_for_host();
-        if (s[1] == '0') { g_can_mscan = 0; u6_init_hscan(); usb_cdc_puts("BUS_HSCAN_P6_14\r\n"); }
-        else if (s[1] == '1') { g_can_mscan = 1; u6_init_hscan(); usb_cdc_puts("BUS_MSCAN_P3_11\r\n"); }
+        if (s[1] == '0') { g_can_mscan = 0; g_svc.bus_mscan = 0; u6_init_hscan(); usb_cdc_puts("BUS_HSCAN_P6_14\r\n"); }
+        else if (s[1] == '1') { g_can_mscan = 1; g_svc.bus_mscan = 1; u6_init_hscan(); usb_cdc_puts("BUS_MSCAN_P3_11\r\n"); }
         else usb_cdc_puts("\x07");
     } else if (c == 'L') {
         stop_auto_obd_for_host();
@@ -933,10 +1158,10 @@ static void handle_slcan_line(const char *s, int len) {
     else if (c == 'D') { run_u6_discovery(); }
     else if (c == 'I') { lcd_probe_report(); }
     else if (c == 'W' && len >= 2) {
-        if (s[1] >= '0' && s[1] <= '3') switch_view(s[1] - '0');
-        else switch_view((g_ui_view + 1) & 3);
-        static const char *VR[4] = { "VIEW_CLUSTER\r\n", "VIEW_MONITOR\r\n", "VIEW_DTCS\r\n", "VIEW_WIRELESS\r\n" };
-        usb_cdc_puts(VR[g_ui_view & 3]);
+        if (s[1] >= '0' && s[1] <= '4') switch_view(s[1] - '0');
+        else switch_view((g_ui_view + 1) % 5);
+        static const char *VR[5] = { "VIEW_CLUSTER\r\n", "VIEW_MONITOR\r\n", "VIEW_DTCS\r\n", "VIEW_WIRELESS\r\n", "VIEW_SERVICE\r\n" };
+        usb_cdc_puts(VR[g_ui_view % 5]);
     } else if (c == 'Y' && len >= 2) {
         /* Wireless toggle: Y0=OFF, Y1=ON */
         int on = (s[1] == '1');
@@ -1043,6 +1268,12 @@ static uint16_t read_buttons_mask(void) {
 }
 
 static void update_status_leds(void) {
+    if (is_pro_write_active()) {
+        /* Unmistakable physical warning while Pro Write is unlocked: Right Red solid + Middle Yellow blink */
+        int y_blink = (int)((g_ms / 250U) & 1U);
+        set_leds(0, y_blink, 1);
+        return;
+    }
     int blk_flash = (g_tx_blocked > 0 && (g_ms - g_blocked_flash_ms) < 400U);
     int red    = blk_flash || g_dtcs.mil_on || (g_dtcs.stored_cnt > 0);
     int yellow = g_dtcs.scanning || (g_dtcs.pending_cnt > 0) || (g_dtcs.perm_cnt > 0)
@@ -1096,6 +1327,10 @@ int main(void) {
     gpio_set_mode(GPIOG, 0, 0);  GPIOG->PUPDR = (GPIOG->PUPDR & ~(3UL << 0))  | (1UL << 0);
     gpio_set_mode(GPIOD, 13, 0); GPIOD->PUPDR = (GPIOD->PUPDR & ~(3UL << 26)) | (1UL << 26);
 
+    /* Always boot strictly READ-ONLY with no pending confirmation modals */
+    g_svc.confirm_action = -1;
+    g_svc.pro_unlocked = 0;
+
     /* Bring up U6 HS-CAN, TFT LCD, ESP32 Wi-Fi+BLE (non-blocking), and USB-C CDC */
     u6_init_hscan();
     lcd_hw_init();
@@ -1126,9 +1361,25 @@ int main(void) {
             handle_wireless_cmd(wchan, wlink, wbuf);
         }
 
-        /* Auto-cancel 2-step ERASE confirmation after 6 seconds */
+        /* Auto-cancel 2-step confirmation modals */
         if (g_dtcs.confirm_erase && (g_ms - g_dtcs.confirm_start_ms) >= 6000U) {
             g_dtcs.confirm_erase = 0;
+        }
+        if (g_svc.confirm_action >= 0 && (g_ms - g_svc.confirm_start_ms) >= 8000U) {
+            g_svc.confirm_action = -1;
+        }
+
+        /* Auto-relock Pro Write mode on 5-min expiry OR if vehicle starts moving */
+        if (g_svc.pro_unlocked) {
+            if (!is_vehicle_parked()) {
+                g_svc.pro_unlocked = 0;
+                set_svc_status("AUTO-LOCKED: VEHICLE MOVING!");
+                buzzer_alert();
+            } else if ((int32_t)(g_svc.pro_expire_ms - g_ms) <= 0) {
+                g_svc.pro_unlocked = 0;
+                set_svc_status("PRO WRITE AUTO-LOCKED (5 MIN)");
+                buzzer_click();
+            }
         }
 
         /* Handle all 9 front-panel buttons */
@@ -1137,16 +1388,29 @@ int main(void) {
         if (pressed && (g_ms - btn_lockout_ms) >= 220U) {
             btn_lockout_ms = g_ms;
             if (g_dtcs.confirm_erase) {
-                /* 2-Step Hardware Confirmation Active: ONLY ENTER confirms, ANY other key cancels! */
+                /* 2-Step DTC Clear Confirmation: ONLY ENTER confirms, ANY other key cancels! */
                 if (pressed & (1U << 4)) {
                     execute_confirmed_dtc_clear();
                 } else {
                     g_dtcs.confirm_erase = 0;
                     buzzer_click();
                 }
+            } else if (g_svc.confirm_action >= 0) {
+                /* 2-Step Service Action Confirmation: ONLY ENTER confirms, ANY other key cancels! */
+                if (pressed & (1U << 4)) {
+                    execute_service_action(g_svc.confirm_action);
+                } else {
+                    g_svc.confirm_action = -1;
+                    set_svc_status("ACTION CANCELLED");
+                    buzzer_click();
+                }
             } else if (pressed & (1U << 0)) {
-                /* #1 Red ERASE: on DTC screen -> open 2-step confirmation; elsewhere -> Mute toggle */
-                if (g_ui_view == 2) {
+                /* #1 Red ERASE: DTC view -> 2-step erase; Pro unlocked -> instant lock; else Mute */
+                if (g_svc.pro_unlocked) {
+                    g_svc.pro_unlocked = 0;
+                    set_svc_status("LOCKED BACK TO READ-ONLY");
+                    buzzer_click();
+                } else if (g_ui_view == 2) {
                     g_dtcs.confirm_erase = 1;
                     g_dtcs.confirm_start_ms = g_ms;
                     buzzer_alert();
@@ -1157,20 +1421,43 @@ int main(void) {
             } else {
                 buzzer_click();
                 if (pressed & (1U << 8))      switch_view(0); /* #9 LD -> Cluster */
-                else if (pressed & (1U << 7)) switch_view(1); /* #8 M  -> Monitor */
-                else if (pressed & (1U << 2)) {               /* #3 FF/DTC -> All-System DTC scan */
+                else if (pressed & (1U << 7)) {               /* #8 M -> Toggle Monitor <-> Service */
+                    switch_view((g_ui_view == 1) ? 4 : 1);
+                } else if (pressed & (1U << 2)) {             /* #3 FF/DTC -> All-System DTC scan */
                     switch_view(2);
                     run_readonly_dtc_scan();
                 } else if (pressed & (1U << 1)) switch_view(3); /* #2 S -> Wireless */
-                else if (pressed & (1U << 3)) {                 /* #4 UP -> Scroll DTCs or prev view */
-                    if (g_ui_view == 2 && g_dtcs.scroll_top > 0) g_dtcs.scroll_top--;
-                    else switch_view((g_ui_view + 3) & 3);
-                } else if (pressed & (1U << 5)) {               /* #6 DOWN -> Scroll DTCs or next view */
-                    if (g_ui_view == 2 && (uint8_t)(g_dtcs.scroll_top + 4) < g_dtcs.total_listed) g_dtcs.scroll_top++;
-                    else switch_view((g_ui_view + 1) & 3);
-                } else if (pressed & (1U << 4)) {               /* #5 ENTER -> All-System rescan */
-                    if (g_ui_view == 2) run_readonly_dtc_scan();
-                    else switch_view(g_ui_view);
+                else if (pressed & (1U << 3)) {                 /* #4 UP */
+                    if (g_ui_view == 4) {
+                        g_svc.cursor = (uint8_t)((g_svc.cursor + 5U) % 6U);
+                    } else if (g_ui_view == 2 && g_dtcs.scroll_top > 0) {
+                        g_dtcs.scroll_top--;
+                    } else {
+                        switch_view((g_ui_view + 4) % 5);
+                    }
+                } else if (pressed & (1U << 5)) {               /* #6 DOWN */
+                    if (g_ui_view == 4) {
+                        g_svc.cursor = (uint8_t)((g_svc.cursor + 1U) % 6U);
+                    } else if (g_ui_view == 2 && (uint8_t)(g_dtcs.scroll_top + 4) < g_dtcs.total_listed) {
+                        g_dtcs.scroll_top++;
+                    } else {
+                        switch_view((g_ui_view + 1) % 5);
+                    }
+                } else if (pressed & (1U << 4)) {               /* #5 ENTER */
+                    if (g_ui_view == 4) {
+                        if (g_svc.cursor == 4 && g_svc.pro_unlocked) {
+                            /* Immediate safe lock without modal */
+                            execute_service_action(4);
+                        } else {
+                            g_svc.confirm_action = (int)g_svc.cursor;
+                            g_svc.confirm_start_ms = g_ms;
+                            buzzer_alert();
+                        }
+                    } else if (g_ui_view == 2) {
+                        run_readonly_dtc_scan();
+                    } else {
+                        switch_view(g_ui_view);
+                    }
                 } else if (pressed & (1U << 6)) {               /* #7 LINK -> Toggle Wi-Fi + BLE */
                     int was_on = (esp32_get_status()->state != ESP_OFF);
                     esp32_set_enabled(!was_on, g_ms);
@@ -1202,7 +1489,7 @@ int main(void) {
                             g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
                             usb_cdc_is_configured(), g_muted,
                             g_last_rx_id, g_last_rx_ext, g_last_rx_data, g_last_rx_dlc,
-                            &g_obd, &g_dtcs, esp32_get_status(), g_ms);
+                            &g_obd, &g_dtcs, esp32_get_status(), &g_svc, g_ms);
         }
     }
 }

@@ -24,9 +24,11 @@ from .slcan_bridge import (
     discover_obd_pids,
     poll_obd_mode01,
     query_can_status,
+    read_ecu_info_uds22,
     read_obd_dtcs,
     read_obd_vin,
     scan_all_systems_readonly,
+    send_uds_command,
     set_5310_view,
     sniff_can_listen_only,
     stream_obd_mode01,
@@ -138,8 +140,31 @@ def build_parser() -> argparse.ArgumentParser:
     csa.add_argument("--mscan", action="store_true", help="Use MS-CAN OBD-II pins 3 & 11 (default: HS-CAN pins 6 & 14)")
     csa.add_argument("--port", help="Explicit /dev/ttyACMx path")
 
-    cv = sub.add_parser("can-view", help="Switch the 5310 TFT LCD view (cluster/monitor/dtcs/wireless/toggle)")
-    cv.add_argument("view", choices=["cluster", "monitor", "dtcs", "wireless", "toggle"])
+    cei = sub.add_parser("can-ecu-info", help="Read-only ISO 14229 UDS 0x22 ECU identity sweep (VIN, part/SW/HW numbers)")
+    cei.add_argument("--dids", default="F190,F187,F189,F18C,F191,F197", help="Comma-separated 16-bit hex DIDs")
+    cei.add_argument("--bitrate", type=int, default=500000, choices=[125000, 250000, 500000])
+    cei.add_argument("--std11", action="store_true", help="Use 11-bit standard CAN IDs (default: 29-bit)")
+    cei.add_argument("--mscan", action="store_true", help="Use MS-CAN OBD-II pins 3 & 11 (default: HS-CAN pins 6 & 14)")
+    cei.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cuds = sub.add_parser(
+        "can-uds",
+        help="Send an ISO 14229 UDS request (read-only immediate; writes require --i-understand-risks + 5310 Pro Unlock)",
+    )
+    cuds.add_argument("tx_id", help="Target CAN ID in hex (e.g. 18DA10F1, 18DB33F1, 7E0, 7DF)")
+    cuds.add_argument("payload_hex", help="UDS payload bytes in hex (e.g. 22F190, 1003, 1103, 14FFFFFF, 2F..., 31...)")
+    cuds.add_argument("--bitrate", type=int, default=500000, choices=[125000, 250000, 500000])
+    cuds.add_argument("--mscan", action="store_true", help="Use MS-CAN OBD-II pins 3 & 11 (default: HS-CAN pins 6 & 14)")
+    cuds.add_argument("--wait", type=float, default=0.35, help="Response timeout in seconds (default: 0.35)")
+    cuds.add_argument(
+        "--i-understand-risks",
+        action="store_true",
+        help="Acknowledge risk for write/control UDS services (10/11/14/2E/2F/31); ALSO requires physical 5310 Pro Unlock",
+    )
+    cuds.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cv = sub.add_parser("can-view", help="Switch the 5310 TFT LCD view (cluster/monitor/dtcs/wireless/service/toggle)")
+    cv.add_argument("view", choices=["cluster", "monitor", "dtcs", "wireless", "service", "toggle"])
     cv.add_argument("--port", help="Explicit /dev/ttyACMx path")
     return p
 
@@ -306,6 +331,45 @@ def main(argv: list[str] | None = None) -> int:
                 bitrate=args.bitrate,
                 extended_29bit=not args.std11,
                 mscan=args.mscan,
+                port=args.port,
+            ),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-ecu-info":
+        dids = [int(d.strip(), 16) for d in args.dids.split(",") if d.strip()]
+        _emit(
+            read_ecu_info_uds22(
+                dids=dids,
+                bitrate=args.bitrate,
+                extended_29bit=not args.std11,
+                mscan=args.mscan,
+                port=args.port,
+            ),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-uds":
+        tx_id = int(args.tx_id, 16)
+        payload = bytes.fromhex(args.payload_hex.replace(" ", ""))
+        if args.i_understand_risks:
+            print(
+                "[WARNING] Bidirectional UDS mode enabled. Vehicle MUST be PARKED (speed == 0) "
+                "and 5310 physically unlocked in View 4 (SERVICE -> PRO WRITE MODE).",
+                file=sys.stderr,
+            )
+        _emit(
+            send_uds_command(
+                tx_id=tx_id,
+                payload=payload,
+                bitrate=args.bitrate,
+                mscan=args.mscan,
+                wait_s=args.wait,
+                allow_write=args.i_understand_risks,
                 port=args.port,
             ),
             args.mqtt_broker,

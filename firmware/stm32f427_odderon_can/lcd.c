@@ -45,6 +45,7 @@ typedef struct {
 #define COL_CYAN        RGB565(56, 189, 248)
 #define COL_AMBER       RGB565(251, 191, 36)
 #define COL_RED         RGB565(248, 90, 90)
+#define COL_RED_DIM     RGB565(70, 14, 14)
 #define COL_WHITE       RGB565(255, 255, 255)
 #define COL_MUTED       RGB565(132, 148, 170)
 
@@ -60,6 +61,7 @@ static uint32_t g_prev_blk = 0xFFFFFFFFUL;
 static uint32_t g_prev_esr = 0xFFFFFFFFUL;
 static int      g_prev_usb = -1;
 static int      g_prev_muted = -1;
+static int      g_prev_pro = -1;
 static uint32_t g_prev_id = 0xFFFFFFFFUL;
 static uint8_t  g_prev_hb = 0xFF;
 
@@ -72,15 +74,17 @@ static uint32_t g_c_vbus  = 0xFFFFFFFFUL;
 static uint32_t g_c_foot  = 0xFFFFFFFFUL;
 static uint32_t g_c_dtc   = 0xFFFFFFFFUL;
 static uint32_t g_c_wifi  = 0xFFFFFFFFUL;
+static uint32_t g_c_svc   = 0xFFFFFFFFUL;
 
 static void reset_caches(void) {
     g_prev_mode = -1; g_prev_auto = -1; g_prev_bitrate = 0;
     g_prev_rx = 0xFFFFFFFFUL; g_prev_tx = 0xFFFFFFFFUL; g_prev_blk = 0xFFFFFFFFUL;
-    g_prev_esr = 0xFFFFFFFFUL; g_prev_usb = -1; g_prev_muted = -1;
+    g_prev_esr = 0xFFFFFFFFUL; g_prev_usb = -1; g_prev_muted = -1; g_prev_pro = -1;
     g_prev_id = 0xFFFFFFFFUL; g_prev_hb = 0xFF;
     g_c_speed = 0xFFFFFFFFUL; g_c_soc = 0xFFFFFFFFUL; g_c_rpm = 0xFFFFFFFFUL;
     g_c_fuel = 0xFFFFFFFFUL; g_c_cool = 0xFFFFFFFFUL; g_c_vbus = 0xFFFFFFFFUL;
     g_c_foot = 0xFFFFFFFFUL; g_c_dtc = 0xFFFFFFFFUL; g_c_wifi = 0xFFFFFFFFUL;
+    g_c_svc = 0xFFFFFFFFUL;
 }
 
 static void lcd_delay_ms(volatile uint32_t ms) {
@@ -286,26 +290,33 @@ void lcd_init_display(void) {
     lcd_fill_rect(0, 0, g_lcd_w, g_lcd_h, COL_BG);
 }
 
-static void draw_header(int view) {
-    static const char *VNAMES[4] = { "CLUSTER", "MONITOR", "DTCS", "WIRELESS" };
+static void draw_header(int view, int pro_unlocked) {
+    static const char *VNAMES[5] = { "CLUSTER", "MONITOR", "DTCS", "WIRELESS", "SERVICE" };
+    int vi = (view >= 0 && view < 5) ? view : 0;
     lcd_fill_rect(0, 0, g_lcd_w, 32, COL_HEADER);
-    lcd_fill_rect(0, 32, g_lcd_w, 2, COL_GREEN);
+    lcd_fill_rect(0, 32, g_lcd_w, 2, pro_unlocked ? COL_RED : COL_GREEN);
     lcd_draw_str(8, 9, "ODDERON", COL_WHITE, COL_HEADER, 2);
-    lcd_draw_str(96, 9, "5310", COL_GREEN, COL_HEADER, 2);
-    lcd_draw_str(150, 13, VNAMES[view & 3], COL_CYAN, COL_HEADER, 1);
+    lcd_draw_str(96, 9, "5310", pro_unlocked ? COL_RED : COL_GREEN, COL_HEADER, 2);
+    lcd_draw_str(150, 13, VNAMES[vi], COL_CYAN, COL_HEADER, 1);
 
-    lcd_draw_box((uint16_t)(g_lcd_w - 72), 6, 64, 20, COL_GREEN_DIM, COL_GREEN);
-    lcd_draw_str((uint16_t)(g_lcd_w - 67), 12, "READ-ONLY", COL_GREEN, COL_GREEN_DIM, 1);
+    if (pro_unlocked) {
+        lcd_draw_box((uint16_t)(g_lcd_w - 72), 6, 64, 20, COL_RED_DIM, COL_RED);
+        lcd_draw_str((uint16_t)(g_lcd_w - 67), 12, "PRO WRITE", COL_RED, COL_RED_DIM, 1);
+    } else {
+        lcd_draw_box((uint16_t)(g_lcd_w - 72), 6, 64, 20, COL_GREEN_DIM, COL_GREEN);
+        lcd_draw_str((uint16_t)(g_lcd_w - 67), 12, "READ-ONLY", COL_GREEN, COL_GREEN_DIM, 1);
+    }
 }
 
 void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
                    uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
                    uint32_t esr, uint8_t u6_r0b, int usb_ok, int muted,
                    const obd_live_t *obd, const dtc_state_t *dtcs,
-                   const esp32_status_t *esp) {
+                   const esp32_status_t *esp, const service_state_t *svc) {
     reset_caches();
     lcd_fill_rect(0, 0, g_lcd_w, g_lcd_h, COL_BG);
-    draw_header(view);
+    draw_header(view, svc->pro_unlocked);
+    g_prev_pro = svc->pro_unlocked;
 
     if (view == 0) {
         static const uint16_t xs[3] = { 7, 111, 215 };
@@ -321,7 +332,8 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
     } else if (view == 1) {
         uint16_t cw = 146, c2x = 164;
         lcd_draw_box(10, 42, cw, 58, COL_CARD, COL_BORDER);
-        lcd_draw_str(18, 48, "CAN1 HS-CAN P6/14", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(18, 48, svc->bus_mscan ? "CAN1 MS-CAN P3/11" : "CAN1 HS-CAN P6/14",
+                     svc->bus_mscan ? COL_AMBER : COL_MUTED, COL_CARD, 1);
 
         lcd_draw_box(c2x, 42, cw, 58, COL_CARD, COL_BORDER);
         lcd_draw_str((uint16_t)(c2x + 8), 48, "LINK & U6 ASIC", COL_MUTED, COL_CARD, 1);
@@ -346,25 +358,30 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
         lcd_draw_box(8, 88, 304, 114, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
         lcd_draw_str(14, 217, "ENTER:SCAN  ERASE:CLR  UP/DN:SCRL", COL_MUTED, COL_CARD, 1);
-    } else {
+    } else if (view == 3) {
         /* View 3: ESP32 Wi-Fi AP & Bluetooth BLE Bridge */
         lcd_draw_box(8, 40, 304, 84, COL_CARD, COL_BORDER);
         lcd_draw_str(16, 48, "WIFI ACCESS POINT (ESP32-WROOM-32D)", COL_MUTED, COL_CARD, 1);
         lcd_draw_str(16, 64, "SSID: ODDERON-5310", COL_WHITE, COL_CARD, 2);
         lcd_draw_str(16, 86, "PASS: ODDERON5310", COL_CYAN, COL_CARD, 1);
-        lcd_draw_str(16, 102, "TCP:  192.168.4.1 : 35000 (SLCAN/?)", COL_GREEN, COL_CARD, 1);
+        lcd_draw_str(16, 102, "TCP:  192.168.4.1 : 35000 (ELM327)", COL_GREEN, COL_CARD, 1);
 
         lcd_draw_box(8, 130, 304, 72, COL_CARD, COL_BORDER);
         lcd_draw_str(16, 138, "BLUETOOTH LE & BRIDGE STATE", COL_MUTED, COL_CARD, 1);
-        lcd_draw_str(16, 154, "BLE:  ODDERON5310", COL_CYAN, COL_CARD, 1);
+        lcd_draw_str(16, 154, "BLE:  ODDERON5310 (FFE0/FFE4/FFE9)", COL_CYAN, COL_CARD, 1);
 
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
         lcd_draw_str(14, 217, "LINK BTN: TOGGLE WIFI+BLE  LD:CLU", COL_MUTED, COL_CARD, 1);
+    } else {
+        /* View 4: Pro Service & Bidirectional Diagnostic Menu */
+        lcd_draw_box(8, 40, 304, 162, COL_CARD, COL_BORDER);
+        lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
+        lcd_draw_str(14, 217, "UP/DN:SEL  ENTER:RUN  ERASE:LOCK", COL_MUTED, COL_CARD, 1);
     }
 
     uint8_t z[8] = {0};
     lcd_update_live(view, can_mode, auto_obd, bitrate, rx_cnt, tx_cnt, blk_cnt,
-                    esr, usb_ok, muted, 0, 0, z, 0, obd, dtcs, esp, 0);
+                    esr, usb_ok, muted, 0, 0, z, 0, obd, dtcs, esp, svc, 0);
 }
 
 static void update_cluster_view(int can_mode, int auto_obd, uint32_t rx_cnt,
@@ -523,7 +540,8 @@ static void update_monitor_view(int can_mode, int auto_obd, uint32_t bitrate,
         const char *mstr = auto_obd ? "AUTO-OBD" : (can_mode == 1 ? "LISTEN" : (can_mode == 2 ? "OBD-RO" : "STANDBY"));
         uint16_t mcol = (auto_obd || can_mode == 2) ? COL_GREEN : (can_mode == 1 ? COL_CYAN : COL_AMBER);
         lcd_draw_str(18, 61, mstr, mcol, COL_CARD, 2);
-        lcd_draw_str(18, 84, (bitrate == 250000U) ? "250 KBPS" : "500 KBPS", COL_WHITE, COL_CARD, 1);
+        lcd_draw_str(18, 84, (bitrate == 125000U) ? "125 KBPS" : ((bitrate == 250000U) ? "250 KBPS" : "500 KBPS"),
+                     COL_WHITE, COL_CARD, 1);
     }
     if (usb_ok != g_prev_usb) {
         g_prev_usb = usb_ok;
@@ -691,12 +709,109 @@ static void update_wireless_view(const esp32_status_t *esp) {
     lcd_draw_str(218, 186, cbuf, COL_WHITE, COL_CARD, 1);
 }
 
+static void update_service_view(const service_state_t *svc, uint32_t ms) {
+    uint32_t rem_s = (svc->pro_unlocked && svc->pro_expire_ms > ms) ? ((svc->pro_expire_ms - ms) / 1000U) : 0U;
+    uint32_t shash = 0;
+    for (int i = 0; svc->status_msg[i] && i < 32; i++) shash = shash * 33U + (uint8_t)svc->status_msg[i];
+    uint32_t key = (((uint32_t)svc->cursor) | ((uint32_t)(svc->confirm_action + 1) << 4)
+                 | ((uint32_t)svc->pro_unlocked << 8) | ((uint32_t)svc->bus_mscan << 9)
+                 | ((rem_s / 5U) << 10)) ^ (shash << 16);
+    if (key == g_c_svc) return;
+    g_c_svc = key;
+
+    lcd_fill_rect(12, 44, 296, 154, COL_CARD);
+
+    if (svc->confirm_action >= 0) {
+        static const char *WTITLE[6] = {
+            "CLEAR ALL DTCS?",
+            "SOFT RESET ECUS?",
+            "EXT DIAG SESSION?",
+            "READ ECU INFO?",
+            "UNLOCK PRO WRITE?",
+            "SWITCH CAN BUS?"
+        };
+        static const char *WLINE1[6] = {
+            "SENDS MODE 04 + UDS 14 FF FF FF",
+            "SENDS UDS 11 03 - PARKED ONLY!",
+            "SENDS UDS 10 03 + 3E TESTER",
+            "READ-ONLY UDS 0x22 DID SCAN",
+            "ALLOWS UDS 2E/2F/31 + RAW TX!",
+            "MUXES U6 PINS 6/14 <-> 3/11"
+        };
+        static const char *WLINE2[6] = {
+            "WIPES MIL & READINESS MONITORS",
+            "MAY BLINK DASH / REBOOT MODULES",
+            "OPENS EXTENDED SERVICE SESSION",
+            "SAFE READ-ONLY MODULE INFO",
+            "PARKED ONLY! AUTO-LOCKS IN 5M",
+            "MS-CAN USES 125K (FORD/MAZDA)"
+        };
+        int a = svc->confirm_action;
+        if (a > 5) a = 0;
+        lcd_draw_box(16, 48, 288, 146, COL_HEADER, COL_RED);
+        lcd_draw_centered(160, 58, "WARNING - CONFIRM", COL_AMBER, COL_HEADER, 1);
+        lcd_draw_centered(160, 74, WTITLE[a], COL_RED, COL_HEADER, 2);
+        lcd_draw_centered(160, 102, WLINE1[a], COL_WHITE, COL_HEADER, 1);
+        lcd_draw_centered(160, 118, WLINE2[a], COL_AMBER, COL_HEADER, 1);
+        lcd_draw_centered(160, 144, "ENTER = EXECUTE", COL_RED, COL_HEADER, 2);
+        lcd_draw_centered(160, 174, "ANY OTHER BUTTON = CANCEL", COL_GREEN, COL_HEADER, 1);
+        return;
+    }
+
+    static const char *ITEMS[6] = {
+        "1. CLEAR ALL DTCS (04 + UDS 14)",
+        "2. ECU SOFT RESET (UDS 11 03)",
+        "3. EXTENDED SESSION (UDS 10 03)",
+        "4. READ ECU INFO (UDS 22 RO)",
+        "5. PRO WRITE MODE (5M UNLOCK)",
+        "6. CAN BUS MUX (HS P6/14)"
+    };
+    for (uint8_t i = 0; i < 6U; i++) {
+        uint16_t y = (uint16_t)(48U + i * 21U);
+        int sel = (i == svc->cursor);
+        uint16_t bg = sel ? COL_HEADER : COL_CARD;
+        uint16_t fg = sel ? COL_WHITE : COL_MUTED;
+        if (sel) lcd_draw_box(14, (uint16_t)(y - 2U), 292, 19, COL_HEADER, COL_CYAN);
+        const char *label = ITEMS[i];
+        if (i == 4 && svc->pro_unlocked) {
+            label = "5. PRO WRITE: UNLOCKED (LOCK)";
+            fg = COL_RED;
+        } else if (i == 5 && svc->bus_mscan) {
+            label = "6. CAN BUS MUX (MS P3/11)";
+            fg = COL_AMBER;
+        }
+        lcd_draw_str(20, (uint16_t)(y + 4U), sel ? ">" : " ", COL_CYAN, bg, 1);
+        lcd_draw_str(30, (uint16_t)(y + 4U), label, fg, bg, 1);
+    }
+
+    /* Bottom status line inside card */
+    lcd_fill_rect(14, 176, 292, 20, COL_HEADER);
+    if (svc->status_msg[0]) {
+        lcd_draw_str(20, 182, svc->status_msg, svc->pro_unlocked ? COL_RED : COL_GREEN, COL_HEADER, 1);
+    } else if (svc->pro_unlocked) {
+        char pbuf[40] = "PRO WRITE ACTIVE - LOCK IN ";
+        fmt_u32_dec(rem_s, &pbuf[27], 1);
+        uint16_t pn = str_len_u16(pbuf);
+        pbuf[pn++] = 'S'; pbuf[pn] = '\0';
+        lcd_draw_str(20, 182, pbuf, COL_RED, COL_HEADER, 1);
+    } else {
+        lcd_draw_str(20, 182, "SAFE READ-ONLY (PARKED FOR WRITES)", COL_GREEN, COL_HEADER, 1);
+    }
+}
+
 void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
                      uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,
                      uint32_t esr, int usb_ok, int muted,
                      uint32_t last_id, int last_ext, const uint8_t *last_data, uint8_t last_dlc,
                      const obd_live_t *obd, const dtc_state_t *dtcs,
-                     const esp32_status_t *esp, uint32_t ms) {
+                     const esp32_status_t *esp, const service_state_t *svc, uint32_t ms) {
+    if (svc->pro_unlocked != g_prev_pro) {
+        g_prev_pro = svc->pro_unlocked;
+        draw_header(view, svc->pro_unlocked);
+        g_prev_muted = -1;
+        g_prev_hb = 0xFF;
+    }
+
     if (view == 0) {
         update_cluster_view(can_mode, auto_obd, rx_cnt, usb_ok, obd, dtcs, esp);
     } else if (view == 1) {
@@ -704,8 +819,10 @@ void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
                             esr, usb_ok, last_id, last_ext, last_data, last_dlc);
     } else if (view == 2) {
         update_dtc_view(dtcs);
-    } else {
+    } else if (view == 3) {
         update_wireless_view(esp);
+    } else {
+        update_service_view(svc, ms);
     }
 
     if (muted != g_prev_muted) {
@@ -717,6 +834,7 @@ void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
     uint8_t hb = (uint8_t)((ms / 500U) & 1U);
     if (hb != g_prev_hb) {
         g_prev_hb = hb;
-        lcd_fill_rect((uint16_t)(g_lcd_w - 86), 13, 6, 6, hb ? COL_GREEN : COL_BORDER);
+        lcd_fill_rect((uint16_t)(g_lcd_w - 86), 13, 6, 6,
+                      hb ? (svc->pro_unlocked ? COL_RED : COL_GREEN) : COL_BORDER);
     }
 }

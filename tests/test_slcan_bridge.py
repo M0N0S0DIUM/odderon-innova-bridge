@@ -5,15 +5,21 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from odderon_innova_bridge.dtc_lookup import describe_dtc
 from odderon_innova_bridge.slcan_bridge import (
     decode_obd_dtc_payload,
     decode_sae_j2012_dtc,
     decode_uds19_dtc_payload,
+    decode_uds22_did_payload,
+    decode_uds_response,
     encode_mode01_slcan_request,
+    is_readonly_uds_request,
     parse_mode01_can_reply,
     parse_slcan_frame,
     parse_supported_pid_bitmap,
+    send_uds_command,
     summarize_obd_snapshot,
 )
 
@@ -95,3 +101,48 @@ def test_decode_uds19_3byte_dtcs_and_descriptions() -> None:
     assert dtcs[1]["pending"] is True and dtcs[1]["confirmed"] is False
     assert "ABS" in dtcs[1]["description"]
     assert "Manufacturer-Specific" in describe_dtc("P1456")
+
+
+def test_decode_uds22_did_and_uds_responses() -> None:
+    # UDS 0x62 F1 90 + 17-char ASCII VIN
+    vin_payload = bytes([0x62, 0xF1, 0x90]) + b"1HGCY2F80RA000123"
+    dec = decode_uds22_did_payload(vin_payload)
+    assert dec is not None
+    assert dec["did"] == "0xf190"
+    assert dec["name"] == "vin"
+    assert dec["ascii"] == "1HGCY2F80RA000123"
+
+    # Negative response 0x7F 0x2E 0x33 (securityAccessDenied)
+    neg = decode_uds_response(0x2E, bytes([0x7F, 0x2E, 0x33]))
+    assert neg["positive"] is False
+    assert neg["requested_service"] == "0x2e"
+    assert neg["nrc_hex"] == "0x33"
+    assert neg["nrc_name"] == "securityAccessDenied"
+
+    # Positive response 0x50 0x03 (Extended Diagnostic Session)
+    pos = decode_uds_response(0x10, bytes([0x50, 0x03, 0x00, 0x32, 0x01, 0xF4]))
+    assert pos["positive"] is True
+    assert pos["response_sid"] == "0x50"
+
+
+def test_uds_safety_guard_blocks_writes_without_explicit_flag() -> None:
+    assert is_readonly_uds_request(bytes([0x22, 0xF1, 0x90])) is True
+    assert is_readonly_uds_request(bytes([0x19, 0x02, 0x8F])) is True
+    assert is_readonly_uds_request(bytes([0x3E, 0x00])) is True
+    assert is_readonly_uds_request(bytes([0x04])) is False
+    assert is_readonly_uds_request(bytes([0x11, 0x03])) is False
+    assert is_readonly_uds_request(bytes([0x2E, 0xF1, 0x90, 0x01])) is False
+    assert is_readonly_uds_request(bytes([0x2F, 0x01, 0x02, 0x03])) is False
+    assert is_readonly_uds_request(bytes([0x31, 0x01, 0xFF, 0x00])) is False
+
+    for dangerous in (
+        bytes([0x04]),
+        bytes([0x10, 0x03]),
+        bytes([0x11, 0x03]),
+        bytes([0x14, 0xFF, 0xFF, 0xFF]),
+        bytes([0x2E, 0xF1, 0x90, 0x01]),
+        bytes([0x2F, 0x01, 0x02, 0x03]),
+        bytes([0x31, 0x01, 0xFF, 0x00]),
+    ):
+        with pytest.raises(PermissionError):
+            send_uds_command(0x18DA10F1, dangerous, allow_write=False)
