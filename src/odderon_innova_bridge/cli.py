@@ -9,7 +9,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .ble_transport import dump_ble_gatt, passive_ble_listen, scan_innova_ble
+from .ble_transport import (
+    dump_ble_gatt,
+    passive_ble_listen,
+    probe_ble_readonly,
+    scan_innova_ble,
+    stream_ble_live_pids,
+)
 from .capture import PacketLogger, decode_captured_event, iter_btsnoop_att_events, load_capture_jsonl
 from .hid_protocol import decode_hid_report_descriptor
 from .mqtt_pub import publish_json
@@ -53,6 +59,15 @@ def build_parser() -> argparse.ArgumentParser:
     bl = sub.add_parser("ble-listen", help="Passively subscribe to 0xFFE4 notifications (writes zero bytes)")
     bl.add_argument("address", help="BLE MAC address")
     bl.add_argument("--duration", type=float, default=10.0)
+
+    bp = sub.add_parser("ble-probe", help="Run SDK-verified read-only VCI probe (0xE7, 0xE5, 0xE1, 0x81, 0x40, 0x41)")
+    bp.add_argument("address", help="BLE MAC address (e.g. 8C:CE:4E:BC:D4:86)")
+
+    blive = sub.add_parser("ble-live", help="Stream read-only Mode 01 live PIDs via verified VCI 0x42/0x46 sequence")
+    blive.add_argument("address", help="BLE MAC address (e.g. 8C:CE:4E:BC:D4:86)")
+    blive.add_argument("--pids", default="0D,0C,05,5B,42", help="Comma-separated hex Mode 01 PIDs (default: 0D,0C,05,5B,42)")
+    blive.add_argument("--interval-ms", type=int, default=500)
+    blive.add_argument("--duration", type=float, default=10.0)
 
     rp = sub.add_parser("replay", help="Decode an offline JSONL packet capture")
     rp.add_argument("jsonl_path", help="Path to packet capture JSONL")
@@ -108,6 +123,25 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "ble-listen":
         frames = asyncio.run(passive_ble_listen(args.address, duration_s=args.duration, logger=logger))
         _emit({"address": args.address, "frames": frames}, args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "ble-probe":
+        result = asyncio.run(probe_ble_readonly(args.address, logger=logger))
+        _emit(result, args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "ble-live":
+        pids = [int(p.strip(), 16) for p in args.pids.split(",") if p.strip()]
+        result = asyncio.run(
+            stream_ble_live_pids(
+                args.address,
+                pids=pids,
+                interval_ms=args.interval_ms,
+                duration_s=args.duration,
+                logger=logger,
+            )
+        )
+        _emit(result, args.mqtt_broker, args.mqtt_topic)
         return 0
 
     if args.cmd == "replay":

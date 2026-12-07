@@ -23,6 +23,16 @@ from .catalog import (
     BLE_DATA_SERVICE_UUID,
     BLE_MANUFACTURER_KEY,
     BLE_NOTIFY_CHAR_UUID,
+    BLE_WRITE_CHAR_UUID,
+)
+from .vci_protocol import (
+    VciFrame,
+    VciReadOnlyCommand,
+    VciStreamAssembler,
+    build_register_pids_payload,
+    decode_mode01_value,
+    encode_vci_request,
+    parse_live_pid_payload,
 )
 
 
@@ -254,3 +264,224 @@ async def passive_ble_listen(
         except Exception:
             pass
         bus.disconnect()
+
+
+class VciBleSession:
+    """Async context manager for strictly read-only Innova VCI BLE commands over BlueZ Bearer.LE1."""
+
+    def __init__(self, address: str, logger: PacketLogger | None = None, timeout: float = 8.0) -> None:
+        self.address = address
+        self.logger = logger
+        self.timeout = timeout
+        self._bus: MessageBus | None = None
+        self._obj_path: str = ""
+        self._notify_path: str = ""
+        self._write_path: str = ""
+        self._assembler = VciStreamAssembler()
+        self._queue: asyncio.Queue[VciFrame] = asyncio.Queue()
+
+    async def __aenter__(self) -> "VciBleSession":
+        dev = await BleakScanner.find_device_by_address(self.address, timeout=self.timeout)
+        if dev is None:
+            raise RuntimeError(
+                f"BLE device {self.address} not advertising (unplug USB so CarScan31 advertises BLE)"
+            )
+        self._obj_path = _bluez_dev_path(dev.address)
+        self._bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+        objs = await _connect_le_bearer(self._bus, self._obj_path)
+        for path, ifmap in objs.items():
+            if not path.startswith(self._obj_path + "/"):
+                continue
+            ch = ifmap.get("org.bluez.GattCharacteristic1")
+            if not ch:
+                continue
+            u = ch["UUID"].value.lower()
+            if u == BLE_NOTIFY_CHAR_UUID:
+                self._notify_path = path
+            elif u == BLE_WRITE_CHAR_UUID:
+                self._write_path = path
+        if not self._notify_path or not self._write_path:
+            raise RuntimeError(f"Missing 0xFFE4/0xFFE9 characteristics on {self.address}")
+
+        def on_msg(msg: Message) -> None:
+            if msg.path == self._notify_path and msg.member == "PropertiesChanged" and len(msg.body) >= 2:
+                changed = msg.body[1]
+                if "Value" in changed:
+                    raw = bytes(changed["Value"].value)
+                    if self.logger:
+                        self.logger.log("ble_gatt", "rx", BLE_NOTIFY_CHAR_UUID, raw, "vci_fragment")
+                    for frame in self._assembler.feed(raw):
+                        self._queue.put_nowait(frame)
+
+        self._bus.add_message_handler(on_msg)
+        await self._bus.call(
+            Message(
+                destination="org.freedesktop.DBus",
+                path="/org/freedesktop/DBus",
+                interface="org.freedesktop.DBus",
+                member="AddMatch",
+                signature="s",
+                body=[f"type='signal',interface='org.freedesktop.DBus.Properties',path='{self._notify_path}'"],
+            )
+        )
+        await self._bus.call(
+            Message(
+                destination="org.bluez",
+                path=self._notify_path,
+                interface="org.bluez.GattCharacteristic1",
+                member="StartNotify",
+            )
+        )
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        if self._bus is not None:
+            try:
+                if self._notify_path:
+                    await self._bus.call(
+                        Message(
+                            destination="org.bluez",
+                            path=self._notify_path,
+                            interface="org.bluez.GattCharacteristic1",
+                            member="StopNotify",
+                        )
+                    )
+            except Exception:
+                pass
+            try:
+                await self._bus.call(
+                    Message(
+                        destination="org.bluez",
+                        path=self._obj_path,
+                        interface="org.bluez.Device1",
+                        member="Disconnect",
+                    )
+                )
+            except Exception:
+                pass
+            self._bus.disconnect()
+            self._bus = None
+
+    async def _write_raw(self, data: bytes, note: str = "") -> None:
+        assert self._bus is not None
+        if self.logger:
+            self.logger.log("ble_gatt", "tx", BLE_WRITE_CHAR_UUID, data, note)
+        # Chunk conservatively to 20-byte BLE ATT writes unless negotiated higher
+        for i in range(0, len(data), 20):
+            chunk = data[i : i + 20]
+            reply = await self._bus.call(
+                Message(
+                    destination="org.bluez",
+                    path=self._write_path,
+                    interface="org.bluez.GattCharacteristic1",
+                    member="WriteValue",
+                    signature="aya{sv}",
+                    body=[chunk, {}],
+                )
+            )
+            if reply.message_type == MessageType.ERROR:
+                raise RuntimeError(f"BLE WriteValue failed: {reply.body}")
+
+    async def send_command(
+        self,
+        cmd: VciReadOnlyCommand,
+        payload: bytes = b"",
+        timeout_s: float = 5.0,
+    ) -> VciFrame:
+        while not self._queue.empty():
+            self._queue.get_nowait()
+        self._assembler.reset()
+        frame_bytes = encode_vci_request(int(cmd), payload)
+        await self._write_raw(frame_bytes, note=cmd.name)
+
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        while True:
+            rem = deadline - asyncio.get_running_loop().time()
+            if rem <= 0:
+                raise TimeoutError(f"Timed out waiting for VCI reply to {cmd.name} (0x{int(cmd):02x})")
+            frame = await asyncio.wait_for(self._queue.get(), timeout=rem)
+            if frame.kind in ("busy", "request_ack", "multi_frame_ack"):
+                # Progress frame renews wait
+                deadline = asyncio.get_running_loop().time() + timeout_s
+                continue
+            if frame.kind in ("notify", "tool_status"):
+                continue
+            return frame
+
+    async def next_stream_frame(self, timeout_s: float = 2.0) -> VciFrame | None:
+        try:
+            return await asyncio.wait_for(self._queue.get(), timeout=timeout_s)
+        except TimeoutError:
+            return None
+
+
+async def probe_ble_readonly(address: str, logger: PacketLogger | None = None) -> dict[str, Any]:
+    """Run strictly read-only, SDK-verified VCI commands to verify exact 5310 capabilities."""
+    cmds = [
+        VciReadOnlyCommand.GET_USB_PRODUCT_ID,
+        VciReadOnlyCommand.GET_GUID,
+        VciReadOnlyCommand.GET_TOOL_SETTINGS,
+        VciReadOnlyCommand.GET_STORED_VEHICLES,
+        VciReadOnlyCommand.GET_VIN,
+        VciReadOnlyCommand.GET_SUPPORTED_PIDS,
+    ]
+    results: dict[str, Any] = {"address": address, "probes": {}}
+    async with VciBleSession(address, logger=logger) as sess:
+        for cmd in cmds:
+            try:
+                reply = await sess.send_command(cmd, timeout_s=4.0)
+                results["probes"][cmd.name] = reply.to_dict()
+            except Exception as exc:
+                results["probes"][cmd.name] = {"error": str(exc)}
+    return results
+
+
+async def stream_ble_live_pids(
+    address: str,
+    pids: list[int],
+    interval_ms: int = 500,
+    duration_s: float = 10.0,
+    logger: PacketLogger | None = None,
+) -> dict[str, Any]:
+    """Execute verified SDK read-only live PID streaming sequence (0x43 -> 0x42 -> 0x46)."""
+    samples_out: list[dict[str, Any]] = []
+    reg_set = {p & 0xFF for p in pids}
+    async with VciBleSession(address, logger=logger) as sess:
+        unreg_reply = await sess.send_command(VciReadOnlyCommand.UNREGISTER_PIDS, timeout_s=4.0)
+        reg_payload = build_register_pids_payload(pids, interval_ms=interval_ms, stream=True)
+        reg_reply = await sess.send_command(VciReadOnlyCommand.REGISTER_PIDS, reg_payload, timeout_s=5.0)
+        if reg_reply.kind == "status" and reg_reply.error_code is not None:
+            return {
+                "address": address,
+                "supported": False,
+                "unregister_reply": unreg_reply.to_dict(),
+                "register_reply": reg_reply.to_dict(),
+                "samples": [],
+            }
+        start_reply = await sess.send_command(VciReadOnlyCommand.STREAM, b"\x01", timeout_s=4.0)
+        try:
+            end_time = asyncio.get_running_loop().time() + duration_s
+            while asyncio.get_running_loop().time() < end_time:
+                frame = await sess.next_stream_frame(timeout_s=1.0)
+                if frame is None:
+                    continue
+                if frame.kind == "data" and frame.command_id == int(VciReadOnlyCommand.READ_REGISTERED_PIDS):
+                    decoded = [
+                        decode_mode01_value(pid, raw)
+                        for pid, raw in parse_live_pid_payload(frame.payload, registered=reg_set)
+                    ]
+                    samples_out.append({"raw_hex": frame.payload.hex(), "decoded": decoded})
+        finally:
+            try:
+                await sess.send_command(VciReadOnlyCommand.STREAM, b"\x00", timeout_s=2.0)
+                await sess.send_command(VciReadOnlyCommand.UNREGISTER_PIDS, timeout_s=2.0)
+            except Exception:
+                pass
+    return {
+        "address": address,
+        "supported": True,
+        "register_reply": reg_reply.to_dict(),
+        "stream_start_reply": start_reply.to_dict(),
+        "sample_count": len(samples_out),
+        "samples": samples_out,
+    }

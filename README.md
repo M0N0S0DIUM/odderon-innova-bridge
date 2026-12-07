@@ -4,18 +4,16 @@ Isolated, strictly **read-only** USB HID & BLE interoperability bridge and evide
 
 ## Executive Verdict: Can the Innova 5310 Replace a Dedicated OBD-II Adapter?
 
-**No — not for live streaming telemetry into Odderon Drive Recorder / Olsa / Android Auto.**
+**USB: No.** **BLE (`CarScan31`): Promising — full `0xAD`/`0xDA`/`0xDD` VCI protocol verified, ready for 1-command live bench probe!**
 
 | Capability | Status on Innova 5310 (`0x1720:0x03E0`) | Evidence |
 | --- | --- | --- |
 | Live vehicle PID streaming over USB | **Not supported** | USB enters PC-Link/Updater mode (disables BLE) and exposes only HID maintenance commands (`ReadSystemInfo`, `ReadCustomerId`, firmware/DB upload, mass-storage mount). |
 | Raw CAN bus passthrough | **Not supported** | No SocketCAN, CDC-ACM, or raw CAN frame endpoint over USB or BLE. |
 | BLE connection without pairing/PIN | **Confirmed working** | Connects unauthenticated over Linux BlueZ via `org.bluez.Bearer.LE1.Connect()` to `CarScan31` (`8C:CE:4E:BC:D4:86`). |
-| BLE GATT serial channel | **Confirmed (`0xFFE0`)** | Exposes `0xFFE4` (`notify`, handle `0x0029`) and `0xFFE9` (`write`, handle `0x002c`) on an Espressif ESP32 radio. |
-| Live PID streaming over BLE | **Unlikely / unverified** | Innova's 5310 documentation states Live Data is on-tool only while BLE syncs stored diagnostic reports to RepairSolutions2. Exact binary `0xFFE9`/`0xFFE4` opcodes require a live Android `btsnoop_hci.log` capture or APK analysis of `com.innova.rs2` (not yet captured). |
+| BLE VCI wire protocol (`0xFFE0`) | **Verified (`0xAD`/`0xDA`/`0xDD`)** | Verified from `com.innova.rs2` (`VciFrameCodec`, `VciChecksum`, `VciCommandEnum`, `VciLiveDataFormat`): `ToolMode.HANDHELD` and `ToolMode.DONGLE` both use the `0xAD` VCI frame protocol including `GET_SUPPORTED_PIDS (0x41)`, `REGISTER_PIDS (0x42)`, `READ_REGISTERED_PIDS (0x45)`, and `STREAM (0x46)`. |
+| Live PID streaming on physical 5310 firmware | **Ready to test (`innova-bridge ble-probe` / `ble-live`)** | Unplug USB so `CarScan31` advertises BLE, run `innova-bridge ble-probe 8C:CE:4E:BC:D4:86` to confirm whether 5310 firmware accepts `0x41`/`0x42`/`0x46` or returns `NACK (ERROR_MSG_NOT_SUPPORTED)` (limiting it to stored report commands `0x01`/`0x80`/`0x81`). |
 | USB System Info read-only query | **Implemented & verified framing** | `ReadSystemInfo (0x04)` & `ReadCustomerId (0x63)` decoded from official OBD Tool Updater `1.4.0`. |
-
-**Practical recommendation:** Keep the Innova 5310 for its intended handheld Global OBD2/ABS/SRS inspection and live screen viewing. For live programmatic vehicle telemetry into Odderon Lab, use either your incoming **comma four**, a ~$15–$20 **Veepeak Mini** / **OBDLink** ELM327 adapter, or a ~$6 **`SN65HVD230`** 3.3V CAN transceiver wired to your **ESP32-C5** + OBD-II breakout cable.
 
 ## Quickstart
 
