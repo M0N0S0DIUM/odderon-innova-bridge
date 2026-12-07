@@ -300,7 +300,7 @@ static int hex_nibble(char c) {
 static void emit_status_json(void) {
     g_u6_status = u6_read_reg(0x0B);
     for (uint8_t r = 0; r < 8; r++) g_u6_regs[r] = u6_read_reg(r);
-    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.3\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
+    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.4\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
     usb_cdc_puts(g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly"));
     usb_cdc_puts("\",\"bitrate\":");
     usb_cdc_puts(g_can_bitrate == 250000U ? "250000" : "500000");

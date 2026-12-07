@@ -33,19 +33,19 @@ typedef struct {
 #define LCD_CMD  (*(volatile uint8_t *)0x68000000UL)
 #define LCD_DAT  (*(volatile uint8_t *)0x68000001UL)
 
-/* Odderon Lab RGB565 Color Palette */
+/* Odderon Lab RGB565 Color Palette (high-contrast jet black for TFT panels) */
 #define RGB565(r, g, b) ((uint16_t)((((r) & 0xF8U) << 8) | (((g) & 0xFCU) << 3) | (((b) & 0xF8U) >> 3)))
-#define COL_BG          RGB565(16, 19, 24)     /* #101318 deep obsidian */
-#define COL_HEADER      RGB565(22, 27, 35)     /* #161B23 header bar */
-#define COL_CARD        RGB565(26, 32, 41)     /* #1A2029 card surface */
-#define COL_BORDER      RGB565(46, 56, 70)     /* #2E3846 subtle border */
-#define COL_GREEN       RGB565(52, 211, 153)   /* #34D399 Odderon emerald */
-#define COL_GREEN_DIM   RGB565(20, 83, 61)     /* #14533D emerald pill bg */
+#define COL_BG          RGB565(0, 0, 0)        /* #000000 pure jet black */
+#define COL_HEADER      RGB565(6, 10, 14)      /* #060A0E deep header */
+#define COL_CARD        RGB565(10, 14, 20)     /* #0A0E14 dark card */
+#define COL_BORDER      RGB565(38, 50, 66)     /* #263242 crisp border */
+#define COL_GREEN       RGB565(34, 211, 140)   /* #22D38C Odderon emerald */
+#define COL_GREEN_DIM   RGB565(6, 48, 32)      /* #063020 emerald pill bg */
 #define COL_CYAN        RGB565(56, 189, 248)   /* #38BDF8 telemetry cyan */
 #define COL_AMBER       RGB565(251, 191, 36)   /* #FBBF24 caution amber */
-#define COL_RED         RGB565(248, 113, 113)  /* #F87171 blocked/alert */
-#define COL_WHITE       RGB565(244, 247, 250)  /* #F4F7FA crisp white */
-#define COL_MUTED       RGB565(138, 152, 172)  /* #8A98AC label slate */
+#define COL_RED         RGB565(248, 90, 90)    /* #F85A5A blocked/alert */
+#define COL_WHITE       RGB565(255, 255, 255)  /* #FFFFFF crisp white */
+#define COL_MUTED       RGB565(132, 148, 170)  /* #8494AA label slate */
 
 static uint16_t g_lcd_w = 320;
 static uint16_t g_lcd_h = 240;
@@ -334,8 +334,11 @@ void lcd_init_display(void) {
     lcd_cmd(0x3A); /* COLMOD: 16-bit RGB565 */
     lcd_dat(0x55);
 
-    /* Landscape 320x240 (MV=1, BGR=1 -> 0x28); easy to tune via 'G' command if rotated */
-    lcd_set_madctl(0x28, 0);
+    /* Landscape 320x240 upright (MY=1, MX=0, MV=1, RGB=0 -> 0xA0), verified on 5310 glass */
+    lcd_set_madctl(0xA0, 0);
+
+    lcd_cmd(0x26); /* GAMSET: gamma curve 1 */
+    lcd_dat(0x01);
 
     lcd_cmd(0x13); /* NORON */
     lcd_cmd(0x29); /* DISPON */
@@ -363,11 +366,11 @@ void lcd_draw_dashboard(int can_mode, uint32_t bitrate, uint32_t rx_cnt, uint32_
     lcd_fill_rect(0, 34, g_lcd_w, 2, COL_GREEN);
     lcd_draw_str(10, 10, "ODDERON", COL_WHITE, COL_HEADER, 2);
     lcd_draw_str(100, 10, "5310", COL_GREEN, COL_HEADER, 2);
-    lcd_draw_str(160, 14, "CAN v0.3", COL_MUTED, COL_HEADER, 1);
+    lcd_draw_str(156, 14, "CAN v0.4", COL_MUTED, COL_HEADER, 1);
 
     /* Read-Only badge on top right */
-    lcd_draw_box((uint16_t)(g_lcd_w - 76), 7, 68, 20, COL_GREEN_DIM, COL_GREEN);
-    lcd_draw_str((uint16_t)(g_lcd_w - 69), 13, "READ-ONLY", COL_GREEN, COL_GREEN_DIM, 1);
+    lcd_draw_box((uint16_t)(g_lcd_w - 72), 7, 64, 20, COL_GREEN_DIM, COL_GREEN);
+    lcd_draw_str((uint16_t)(g_lcd_w - 67), 13, "READ-ONLY", COL_GREEN, COL_GREEN_DIM, 1);
 
     /* 2x2 Telemetry Cards (320px wide -> 2 cards of 146px each) */
     uint16_t cw = (g_lcd_w >= 300) ? 146 : 108;
