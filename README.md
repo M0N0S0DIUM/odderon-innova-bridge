@@ -1,8 +1,10 @@
 # odderon-innova-bridge
 
-Clean-room open-source firmware (`v0.9` Ultimate Pro Diagnostic Edition), USB-C bootloader, 7-view live TFT cluster/graph/readiness/service UI, and Linux/MQTT host toolkit that repurposes an **Innova 5310 CarScan Inspector** (`STM32F427ZIT6` + `CARMD 52-1001-L` OBD-II ASIC + `ESP32-WROOM-32D`) into a full-featured **Odderon Lab CAN / OBD-II / UDS diagnostic & telemetry interface** — **strictly `READ-ONLY` by default at every boot**, with hardware-confirmed, parked-only bidirectional service capabilities.
+Clean-room open-source firmware (`v1.0`), USB-C bootloader, 9-view TFT UI with a 2x4 tool launcher, 896 KB standalone black-box drive logger, dual Wi-Fi + BLE ELM327 bridge, and Linux/SocketCAN/MQTT host toolkit that repurposes an **Innova 5310 CarScan Inspector** (`STM32F427ZIT6` + `CARMD 52-1001-L` OBD-II ASIC + `ESP32-WROOM-32D`) into an unlocked CAN / OBD-II / UDS diagnostic and telemetry tool.
 
-Verified live on a **2024 Honda Accord Hybrid** (6 responding ECUs over 29-bit 500 kbps ISO-15765-4 CAN, `ESR = 0x00000000` zero errors) — both **tethered over USB-C** (`/dev/ttyACM0`, Lawicel SLCAN / `slcand` / MQTT / JSONL) and **standalone in-car** with a live 320×240 Odderon Hybrid Gauge Cluster on the 5310's built-in screen.
+Boots strictly `READ-ONLY` by default every time, with physically confirmed, parked-only bidirectional UDS service capabilities.
+
+Verified live on a **2024 Honda Accord Hybrid** (6 responding ECUs over 29-bit 500 kbps ISO-15765-4 CAN, `ESR = 0x00000000` zero errors), both tethered over USB-C (`/dev/ttyACM0`, Lawicel SLCAN / `slcand` / MQTT / JSONL) and standalone in-car with live gauges and wireless ELM327.
 
 ---
 
@@ -11,10 +13,10 @@ Verified live on a **2024 Honda Accord Hybrid** (6 responding ECUs over 29-bit 5
 | Layer | Implementation | Highlights |
 | --- | --- | --- |
 | **Unbrickable Sector-0 USB-C Bootloader** | `firmware/stm32f427_usb_bootloader/` (`0x08000000`) | 3.8 KB bare-metal `USB_OTG_HS` (`PB14/PB15`) CDC-ACM (`1209:0D5B`), CRC32 verified OTA flashing in ~0.2s via `tools/usb_boot_flash.py`; holding any front button (`PF1..PF6`) at plug-in forces recovery mode. |
-| **Clean-Room Odderon CAN/OBD-II/UDS App (`v0.9`)** | `firmware/stm32f427_odderon_can/` (`0x08004000`) | USB-C Lawicel SLCAN (`1209:0D53`), verified `CARMD 52-1001-L` HS-CAN (pins 6/14) & MS-CAN (pins 3/11) mux driver, auto-protocol detection (`500k`/`250k`/`125k` × `11b`/`29b`), All-System ISO-TP Mode `01/02/03/07/09/0A` + UDS `0x19` multi-module DTC scanner + UDS `0x22` ReadDID, live 0–30/0–60 MPH timer, 12V battery health tracker, I/M emissions readiness, 2-step physical-confirmed Service Menu, all 9 buttons, all 3 status LEDs (`PG12`/`PG13`/`PF14`), and piezo buzzer (`PF7`). |
-| **Wireless Wi-Fi & BLE ELM327 (`ESP32-WROOM-32D`)** | `firmware/stm32f427_odderon_can/esp32.c` | Standard **`ELM327 v1.5`** (with `ATSH` custom ECU headers) over **Wi-Fi SoftAP (`Odderon-5310` / `odderon5310`, TCP `192.168.4.1:35000`)** AND **Bluetooth LE (`Odderon5310`, GATT `0xFFE0` / `0xFFE4` Notify / `0xFFE9` Write)** — `READ-ONLY` by default, unlocks full UDS/Mode `04` when physically unlocked on the 5310. |
-| **Built-in 320×240 TFT LCD UI** | `firmware/stm32f427_odderon_can/lcd.c` | 7 live views over 8-bit `FMC_NE3` (`MADCTL=0xA0`, RGB565): **Cluster** (`LD`), **Graph + 0–60 + 12V Health** (`LD` again), **Monitor** (`M`), **Service** (`M` again), **DTCs** (`FF/DTC`), **I/M Readiness & Fuel Trims** (`FF/DTC` again), and **Wireless** (`S`). |
-| **Host CLI, Live TUI, SocketCAN & MQTT Bridge** | `src/odderon_innova_bridge/` | `can-status`, `can-obd`, `can-stream` (JSONL + MQTT), `can-live-tui`, `can-discover-pids`, `can-dtcs`, `can-readiness`, `can-freeze-frame`, `can-battery-test`, `can-vin`, `can-scan-all`, `can-ecu-info`, `can-uds` (single & multi-frame ISO-TP TX), `can-sniff`, `can-view`, plus native Linux `slcand` SocketCAN. |
+| **Clean-Room Odderon CAN/OBD-II/UDS App (`v1.0`)** | `firmware/stm32f427_odderon_can/` (`0x08004000`, 37 KB) | USB-C Lawicel SLCAN (`1209:0D53`), verified `CARMD 52-1001-L` HS-CAN (pins 6/14) & MS-CAN (pins 3/11) mux driver, auto-protocol detection (`500k`/`250k`/`125k` x `11b`/`29b`), All-System ISO-TP Mode `01/02/03/07/09/0A` + UDS `0x19` multi-module DTC scanner + UDS `0x22` ReadDID, 896 KB Bank-2 Flash standalone black-box logger (~16 hr @ 1 Hz), live 0-30/0-60 MPH timer, 12V battery health tracker, I/M emissions readiness, 2-step physical-confirmed Service Menu, Stealth screen-off mode, Hybrid bezel LEDs + thermal/12V watchdog, all 9 buttons, and piezo buzzer (`PF7`). |
+| **Wireless Wi-Fi & BLE ELM327 (`ESP32-WROOM-32D`)** | `firmware/stm32f427_odderon_can/esp32.c` | Standard **`ELM327 v1.5`** (with `ATSH` custom ECU headers) over **Wi-Fi SoftAP (`Odderon-5310` / `odderon5310`, TCP `192.168.4.1:35000`)** AND **Bluetooth LE (`Odderon5310`, GATT `0xFFE0` / `0xFFE4` Notify / `0xFFE9` Write)**. Strictly `READ-ONLY` by default; unlocks full UDS/Mode `04` when physically unlocked on the 5310. |
+| **Built-in 320x240 TFT LCD UI** | `firmware/stm32f427_odderon_can/lcd.c` | 9 live views over 8-bit `FMC_NE3` (`MADCTL=0xA0`, RGB565): **2x4 Tools Menu** (`M`), **Cluster** (`LD`), **Graph + 0-60 + 12V Health** (`LD` again), **Monitor**, **Service**, **DTCs** (`FF/DTC`), **I/M Readiness & Fuel Trims** (`FF/DTC` again), **Wireless** (`S`, press again for Stealth screen-off), and **Black-Box Logger**. |
+| **Host CLI, Live TUI, SocketCAN & MQTT Bridge** | `src/odderon_innova_bridge/` | `can-status`, `can-obd`, `can-stream`, `can-live-tui`, `can-discover-pids`, `can-dtcs`, `can-readiness`, `can-freeze-frame`, `can-battery-test`, `can-vin`, `can-scan-all`, `can-ecu-info`, `can-uds`, `can-sniff`, `can-view`, `can-blackbox`, `can-backlight`, plus native Linux `slcand` SocketCAN. |
 
 ---
 
@@ -81,11 +83,16 @@ cd ~/Projects/odderon-innova-bridge
 .venv/bin/innova-bridge can-battery-test --duration 10
 .venv/bin/innova-bridge can-live-tui
 
-# Switch the 5310 built-in TFT LCD view remotely (or use the 9 physical front buttons)
+# Switch the 5310 built-in TFT LCD view or backlight remotely (or use the 9 physical front buttons)
+.venv/bin/innova-bridge can-view menu
 .venv/bin/innova-bridge can-view cluster
-.venv/bin/innova-bridge can-view graph
-.venv/bin/innova-bridge can-view readiness
-.venv/bin/innova-bridge can-view service
+.venv/bin/innova-bridge can-view blackbox
+.venv/bin/innova-bridge can-backlight off
+
+# Inspect, export to JSONL, or wipe the 896 KB standalone Bank-2 Flash black-box drive logger
+.venv/bin/innova-bridge can-blackbox
+.venv/bin/innova-bridge can-blackbox --export captures/blackbox.jsonl
+.venv/bin/innova-bridge can-blackbox --clear
 
 # Native Linux SocketCAN (read-only Listen-Only mode via slcand)
 sudo slcand -o -c -s6 /dev/ttyACM0 can0 && sudo ip link set up can0 && candump can0
@@ -119,3 +126,12 @@ make flash
 - [evidence/5310_car_periph_snapshot.json](evidence/5310_car_periph_snapshot.json) — Live stock in-car peripheral register snapshot via SWD.
 - [evidence/5310_u6_spi1_12v_capture.txt](evidence/5310_u6_spi1_12v_capture.txt) — Passive 3-wire SPI1 capture of stock `STM32F427` → `CARMD 52-1001-L` protocol initialization.
 - [docs/USB_PROTOCOL.md](docs/USB_PROTOCOL.md), [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md), [docs/RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md) — Archived stock Innova 5310 USB HID & BLE reverse-engineering proof showing why stock firmware cannot stream live PIDs or raw CAN.
+
+---
+
+## Disclaimer & License
+
+- **Independent project:** Not affiliated with, endorsed by, or supported by Innova Electronics. No stock Innova firmware, proprietary databases, or binaries are included in this repository.
+- **Irreversible stock flash erase:** Unlocking the STM32F427 via SWD (`RDP Level 1 -> Level 0`) performs a chip mass erase and permanently deletes the factory Innova firmware. Make sure you are comfortable with that before flashing a scanner.
+- **Vehicle safety:** This firmware defaults to strict `READ-ONLY` mode on every boot. Bidirectional UDS commands and writes are intended for parked diagnostic use only and are used entirely at your own risk.
+- **License:** [MIT](LICENSE)
