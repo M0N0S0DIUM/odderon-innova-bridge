@@ -1,0 +1,589 @@
+/* Clean-room Odderon CAN / Read-Only OBD-II Firmware for Innova 5310 (STM32F427ZIT6).
+ *
+ * Verified PCB Hardware Map (3100RS_3150RS_5310_5410_5034_REVC):
+ *   - HSE Crystal : 8.000 MHz (Y2) -> SYSCLK 168 MHz, APB1 42 MHz, APB2 84 MHz, USB 48 MHz
+ *   - USB-C       : PB14 (OTG_HS_DM, AF12), PB15 (OTG_HS_DP, AF12) -> Linux /dev/ttyACM*
+ *   - U6 CARMD    : SPI1 (PB3 SCK, PA6 MISO, PA7 MOSI, AF5; PE3 CS active-low), 16-bit Mode 0
+ *   - CAN1        : PA11 (CAN1_RX, AF9), PA12 (CAN1_TX, AF9), 500 kbps (BTR=0x00380005)
+ *
+ * Safety Architecture:
+ *   - Boots into CLOSED/LISTEN-ONLY mode.
+ *   - Lawicel SLCAN compatible (slcand -o -c -s6 /dev/ttyACM0 can0).
+ *   - 'L' opens CAN1 in hardware Listen-Only (SILM=1: physically cannot drive bus).
+ *   - 'O' opens CAN1 in Read-Only OBD-II mode where TX is strictly whitelisted in firmware
+ *     to standard read-only SAE J1979 Mode 01 / Mode 09 queries (11-bit 0x7DF or 29-bit
+ *     0x18DB33F1) and ISO-TP Flow Control (0x30) frames ONLY. DTC erase / UDS write /
+ *     arbitrary CAN TX are rejected.
+ *   - '?' prints JSON status including live U6 (CARMD 52-1001-L) SPI1 register readback.
+ *   - 'B' runs an internal CAN1 loopback self-test (no bus drive) to verify bxCAN silicon.
+ */
+
+#include "usb_cdc.h"
+
+/* ---- STM32F427 Register Definitions (RM0090) ---- */
+#define PWR_CR          (*(volatile uint32_t *)0x40007000UL)
+#define FLASH_ACR       (*(volatile uint32_t *)0x40023C00UL)
+
+#define RCC_BASE        0x40023800UL
+#define RCC_CR          (*(volatile uint32_t *)(RCC_BASE + 0x00))
+#define RCC_PLLCFGR     (*(volatile uint32_t *)(RCC_BASE + 0x04))
+#define RCC_CFGR        (*(volatile uint32_t *)(RCC_BASE + 0x08))
+#define RCC_AHB1ENR     (*(volatile uint32_t *)(RCC_BASE + 0x30))
+#define RCC_APB1ENR     (*(volatile uint32_t *)(RCC_BASE + 0x40))
+#define RCC_APB2ENR     (*(volatile uint32_t *)(RCC_BASE + 0x44))
+
+typedef struct {
+    volatile uint32_t MODER;
+    volatile uint32_t OTYPER;
+    volatile uint32_t OSPEEDR;
+    volatile uint32_t PUPDR;
+    volatile uint32_t IDR;
+    volatile uint32_t ODR;
+    volatile uint32_t BSRR;
+    volatile uint32_t LCKR;
+    volatile uint32_t AFR[2];
+} GPIO_TypeDef;
+
+#define GPIOA ((GPIO_TypeDef *)0x40020000UL)
+#define GPIOB ((GPIO_TypeDef *)0x40020400UL)
+#define GPIOC ((GPIO_TypeDef *)0x40020800UL)
+#define GPIOD ((GPIO_TypeDef *)0x40020C00UL)
+#define GPIOE ((GPIO_TypeDef *)0x40021000UL)
+#define GPIOF ((GPIO_TypeDef *)0x40021400UL)
+#define GPIOG ((GPIO_TypeDef *)0x40021800UL)
+
+#define SPI1_BASE       0x40013000UL
+#define SPI1_CR1        (*(volatile uint32_t *)(SPI1_BASE + 0x00))
+#define SPI1_SR         (*(volatile uint32_t *)(SPI1_BASE + 0x08))
+#define SPI1_DR         (*(volatile uint32_t *)(SPI1_BASE + 0x0C))
+
+#define CAN1_BASE       0x40006400UL
+#define CAN1_MCR        (*(volatile uint32_t *)(CAN1_BASE + 0x000))
+#define CAN1_MSR        (*(volatile uint32_t *)(CAN1_BASE + 0x004))
+#define CAN1_TSR        (*(volatile uint32_t *)(CAN1_BASE + 0x008))
+#define CAN1_RF0R       (*(volatile uint32_t *)(CAN1_BASE + 0x00C))
+#define CAN1_ESR        (*(volatile uint32_t *)(CAN1_BASE + 0x018))
+#define CAN1_BTR        (*(volatile uint32_t *)(CAN1_BASE + 0x01C))
+#define CAN1_TI0R       (*(volatile uint32_t *)(CAN1_BASE + 0x180))
+#define CAN1_TDT0R      (*(volatile uint32_t *)(CAN1_BASE + 0x184))
+#define CAN1_TDL0R      (*(volatile uint32_t *)(CAN1_BASE + 0x188))
+#define CAN1_TDH0R      (*(volatile uint32_t *)(CAN1_BASE + 0x18C))
+#define CAN1_RI0R       (*(volatile uint32_t *)(CAN1_BASE + 0x1B0))
+#define CAN1_RDT0R      (*(volatile uint32_t *)(CAN1_BASE + 0x1B4))
+#define CAN1_RDL0R      (*(volatile uint32_t *)(CAN1_BASE + 0x1B8))
+#define CAN1_RDH0R      (*(volatile uint32_t *)(CAN1_BASE + 0x1BC))
+#define CAN1_FMR        (*(volatile uint32_t *)(CAN1_BASE + 0x200))
+#define CAN1_FM1R       (*(volatile uint32_t *)(CAN1_BASE + 0x204))
+#define CAN1_FS1R       (*(volatile uint32_t *)(CAN1_BASE + 0x20C))
+#define CAN1_FFA1R      (*(volatile uint32_t *)(CAN1_BASE + 0x214))
+#define CAN1_FA1R       (*(volatile uint32_t *)(CAN1_BASE + 0x21C))
+#define CAN1_F0R1       (*(volatile uint32_t *)(CAN1_BASE + 0x240))
+#define CAN1_F0R2       (*(volatile uint32_t *)(CAN1_BASE + 0x244))
+
+#define SYST_CSR        (*(volatile uint32_t *)0xE000E010UL)
+#define SYST_RVR        (*(volatile uint32_t *)0xE000E014UL)
+#define SYST_CVR        (*(volatile uint32_t *)0xE000E018UL)
+#define SCB_VTOR        (*(volatile uint32_t *)0xE000ED08UL)
+#define SCB_AIRCR       (*(volatile uint32_t *)0xE000ED0CUL)
+#define USB_DCTL        (*(volatile uint32_t *)0x40040804UL)
+#define BOOT_MAGIC_ADDR 0x2002FFF0UL
+#define BOOT_MAGIC_VAL  0xB00710ADUL
+
+static uint32_t g_ms = 0;
+static uint32_t g_can_bitrate = 500000;
+static int      g_can_open = 0;         /* 0=closed, 1=listen-only, 2=obd-ro */
+static uint32_t g_rx_frames = 0;
+static uint32_t g_tx_frames = 0;
+static uint32_t g_tx_blocked = 0;
+static uint16_t g_u6_regs[8];
+static uint16_t g_u6_status = 0;
+
+static void gpio_set_mode(GPIO_TypeDef *g, uint32_t pin, uint32_t mode) {
+    g->MODER = (g->MODER & ~(3UL << (pin * 2U))) | (mode << (pin * 2U));
+}
+static void gpio_set_af(GPIO_TypeDef *g, uint32_t pin, uint32_t af) {
+    uint32_t idx = pin >> 3;
+    uint32_t sh  = (pin & 7U) * 4U;
+    g->AFR[idx] = (g->AFR[idx] & ~(0xFUL << sh)) | (af << sh);
+}
+static void gpio_out(GPIO_TypeDef *g, uint32_t pin, int val) {
+    g->BSRR = val ? (1UL << pin) : (1UL << (pin + 16U));
+    gpio_set_mode(g, pin, 1U);
+}
+
+static void delay_us(volatile uint32_t us) {
+    us *= 42U;
+    while (us--) __asm__ volatile("nop");
+}
+
+/* ---- Clocks: 8 MHz HSE -> 168 MHz SYSCLK, 48 MHz USB, 42 MHz APB1, 84 MHz APB2 ---- */
+static void clock_init_168mhz(void) {
+    RCC_APB1ENR |= (1UL << 28); /* PWREN */
+    PWR_CR |= (3UL << 14);      /* VOS Scale 1 */
+
+    RCC_CR |= (1UL << 16);      /* HSEON */
+    while (!(RCC_CR & (1UL << 17))) {} /* HSERDY */
+
+    /* PLLM=8, PLLN=336, PLLP=2 (00), PLLSRC=HSE (1), PLLQ=7 -> 0x07405408 (matches stock 5310) */
+    RCC_PLLCFGR = (8UL) | (336UL << 6) | (0UL << 16) | (1UL << 22) | (7UL << 24);
+    RCC_CR |= (1UL << 24);      /* PLLON */
+    while (!(RCC_CR & (1UL << 25))) {} /* PLLRDY */
+
+    /* Flash 5 WS + Prefetch + ICache + DCache */
+    FLASH_ACR = (1UL << 8) | (1UL << 9) | (1UL << 10) | 5UL;
+
+    /* AHB=/1, APB1=/4 (42 MHz), APB2=/2 (84 MHz), SW=PLL (2) */
+    RCC_CFGR = (5UL << 10) | (4UL << 13) | 2UL;
+    while (((RCC_CFGR >> 2) & 3UL) != 2UL) {}
+
+    /* SysTick 1 ms */
+    SYST_RVR = 168000UL - 1UL;
+    SYST_CVR = 0;
+    SYST_CSR = 5UL;
+}
+
+/* ---- U6 (CARMD 52-1001-L) SPI1 Driver (PB3 SCK, PA6 MISO, PA7 MOSI, PE3 CS) ---- */
+static uint16_t u6_spi_xfer(uint16_t word) {
+    GPIOE->BSRR = (1UL << (3 + 16)); /* PE3 CS LOW */
+    delay_us(2);
+    while (!(SPI1_SR & (1UL << 1))) {} /* TXE */
+    SPI1_DR = word;
+    while (!(SPI1_SR & (1UL << 0))) {} /* RXNE */
+    uint16_t rx = (uint16_t)SPI1_DR;
+    while (SPI1_SR & (1UL << 7)) {}    /* BSY */
+    delay_us(2);
+    GPIOE->BSRR = (1UL << 3);          /* PE3 CS HIGH */
+    delay_us(4);
+    return rx;
+}
+
+static uint16_t u6_read_reg(uint8_t reg) {
+    return u6_spi_xfer((uint16_t)(0x2000U | ((reg & 0x3FU) << 6)));
+}
+
+static void u6_write_reg(uint8_t reg, uint8_t val) {
+    (void)u6_read_reg(reg);
+    (void)u6_spi_xfer((uint16_t)(((reg & 0x3FU) << 6) | (val & 0x3FU)));
+    (void)u6_read_reg(reg);
+}
+
+static void u6_init_hscan(void) {
+    /* Exact verified HS-CAN (OBD-II pins 6 & 14) init sequence captured from stock 5310 */
+    g_u6_status = u6_read_reg(0x0B);
+    u6_write_reg(0x07, 0x00);
+    u6_write_reg(0x06, 0x00);
+    u6_write_reg(0x00, 0x2D);
+    u6_write_reg(0x01, 0x07);
+    u6_write_reg(0x02, 0x00);
+    u6_write_reg(0x02, 0x01);
+    u6_write_reg(0x02, 0x19);
+    u6_write_reg(0x03, 0x01);
+    u6_write_reg(0x04, 0x01);
+    g_u6_status = u6_read_reg(0x0B);
+    for (uint8_t r = 0; r < 8; r++) {
+        g_u6_regs[r] = u6_read_reg(r);
+    }
+}
+
+/* ---- CAN1 Driver (PA11 RX, PA12 TX, AF9, APB1 = 42 MHz) ---- */
+static void can1_close(void) {
+    CAN1_MCR |= (1UL << 0); /* INRQ */
+    g_can_open = 0;
+}
+
+static int can1_open(int mode, uint32_t bitrate) {
+    /* mode: 1=Listen-Only (SILM=1), 2=Read-Only OBD-II (normal), 3=Internal Loopback self-test */
+    u6_init_hscan();
+
+    /* Enter initialization mode */
+    CAN1_MCR &= ~(1UL << 1); /* Exit SLEEP */
+    CAN1_MCR |= (1UL << 0);  /* INRQ */
+    uint32_t t = 200000;
+    while (!(CAN1_MSR & (1UL << 0)) && t--) {}
+    if (!(CAN1_MSR & (1UL << 0))) return 0;
+
+    /* ABOM=1 (bit 6), TXFP=1 (bit 2) */
+    CAN1_MCR = (1UL << 6) | (1UL << 2) | (1UL << 0);
+
+    /* 42 MHz APB1: tq=14 (1+9+4), BRP=6 -> 500k (0x00380005), BRP=12 -> 250k (0x0038000B) */
+    uint32_t btr = (bitrate == 250000U) ? 0x0038000BUL : 0x00380005UL;
+    if (mode == 1) btr |= (1UL << 31);                 /* SILM (Hardware Listen-Only) */
+    else if (mode == 3) btr |= (1UL << 31) | (1UL << 30); /* Silent + Loopback */
+    CAN1_BTR = btr;
+
+    /* Accept ALL 11-bit and 29-bit frames on Filter Bank 0 -> FIFO 0 */
+    CAN1_FMR |= 1UL;     /* FINIT */
+    CAN1_FA1R &= ~1UL;
+    CAN1_FS1R |= 1UL;    /* 32-bit scale */
+    CAN1_FM1R &= ~1UL;   /* Mask mode */
+    CAN1_FFA1R &= ~1UL;  /* FIFO 0 */
+    CAN1_F0R1 = 0x00000000UL;
+    CAN1_F0R2 = 0x00000000UL;
+    CAN1_FA1R |= 1UL;
+    CAN1_FMR &= ~1UL;
+
+    /* Leave initialization mode */
+    CAN1_MCR &= ~(1UL << 0);
+    t = 200000;
+    while ((CAN1_MSR & (1UL << 0)) && t--) {}
+    if (CAN1_MSR & (1UL << 0)) return 0;
+
+    g_can_open = (mode == 3) ? 0 : mode;
+    return 1;
+}
+
+/* Strictly read-only OBD-II TX safety filter */
+static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
+    if (g_can_open != 2) return 0; /* Only allowed in Read-Only OBD mode (never in Listen-Only) */
+    if (dlc < 2 || dlc > 8) return 0;
+
+    /* Standard 11-bit functional OBD-II request (0x7DF) or 29-bit functional (0x18DB33F1) */
+    if ((!ext && id == 0x7DFUL) || (ext && id == 0x18DB33F1UL)) {
+        /* Allow ONLY read-only SAE J1979 Mode 01 (live data), Mode 03 (read DTCs), Mode 09 (VIN/cal) */
+        uint8_t pci_len = d[0];
+        uint8_t svc = d[1];
+        if (pci_len >= 1 && pci_len <= 7 && (svc == 0x01 || svc == 0x03 || svc == 0x07 || svc == 0x09 || svc == 0x0A)) {
+            return 1;
+        }
+        return 0;
+    }
+
+    /* Allow ISO-TP Flow Control (0x30) ONLY to standard OBD-II physical ECU addresses */
+    if (d[0] == 0x30) {
+        if (!ext && id >= 0x7E0UL && id <= 0x7E7UL) return 1;
+        if (ext && (id & 0xFFFF00FFUL) == 0x18DA00F1UL) return 1;
+    }
+    return 0;
+}
+
+static int can1_tx_raw(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
+    if (!(CAN1_TSR & (1UL << 26))) return 0; /* TME0 */
+    CAN1_TDT0R = dlc & 0xFU;
+    CAN1_TDL0R = (uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
+    CAN1_TDH0R = (uint32_t)d[4] | ((uint32_t)d[5] << 8) | ((uint32_t)d[6] << 16) | ((uint32_t)d[7] << 24);
+    if (ext) CAN1_TI0R = (id << 3) | (1UL << 2) | 1UL;
+    else     CAN1_TI0R = (id << 21) | 1UL;
+    return 1;
+}
+
+/* ---- Hex Formatting Helpers ---- */
+static void put_hex(uint32_t v, int digits) {
+    static const char H[] = "0123456789ABCDEF";
+    char buf[8];
+    for (int i = digits - 1; i >= 0; i--) {
+        buf[i] = H[v & 0xF];
+        v >>= 4;
+    }
+    usb_cdc_write((const uint8_t *)buf, (uint32_t)digits);
+}
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void emit_status_json(void) {
+    g_u6_status = u6_read_reg(0x0B);
+    for (uint8_t r = 0; r < 8; r++) g_u6_regs[r] = u6_read_reg(r);
+    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.1\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
+    usb_cdc_puts(g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly"));
+    usb_cdc_puts("\",\"bitrate\":");
+    usb_cdc_puts(g_can_bitrate == 250000U ? "250000" : "500000");
+    usb_cdc_puts(",\"can1_btr\":\"0x"); put_hex(CAN1_BTR, 8);
+    usb_cdc_puts("\",\"can1_esr\":\"0x"); put_hex(CAN1_ESR, 8);
+    usb_cdc_puts("\",\"rx_hex\":\"0x"); put_hex(g_rx_frames, 8);
+    usb_cdc_puts("\",\"tx_hex\":\"0x"); put_hex(g_tx_frames, 8);
+    usb_cdc_puts("\",\"blocked_hex\":\"0x"); put_hex(g_tx_blocked, 8);
+    usb_cdc_puts("\",\"u6_r0b\":\"0x"); put_hex(g_u6_status, 4);
+    usb_cdc_puts("\",\"u6_regs\":[");
+    for (int i = 0; i < 8; i++) {
+        if (i) usb_cdc_puts(",");
+        usb_cdc_puts("\"0x"); put_hex(g_u6_regs[i], 4); usb_cdc_puts("\"");
+    }
+    usb_cdc_puts("]}\r\n");
+}
+
+static uint16_t u6_xfer_pin(GPIO_TypeDef *port, uint32_t pin, int active_high, uint16_t word) {
+    /* Assert CS */
+    port->BSRR = active_high ? (1UL << pin) : (1UL << (pin + 16U));
+    delay_us(4);
+    while (!(SPI1_SR & (1UL << 1))) {} /* TXE */
+    SPI1_DR = word;
+    while (!(SPI1_SR & (1UL << 0))) {} /* RXNE */
+    uint16_t rx = (uint16_t)SPI1_DR;
+    while (SPI1_SR & (1UL << 7)) {}    /* BSY */
+    delay_us(4);
+    /* Deassert CS */
+    port->BSRR = active_high ? (1UL << (pin + 16U)) : (1UL << pin);
+    delay_us(6);
+    return rx;
+}
+
+static void run_u6_discovery(void) {
+    /* Try all candidate CS pins + polarities + 2-word pipelined read, printing live MISO */
+    static const struct { const char *name; GPIO_TypeDef *g; uint32_t pin; } cands[] = {
+        {"PE3",  GPIOE, 3},
+        {"PE4",  GPIOE, 4},
+        {"PD3",  GPIOD, 3},
+        {"PF14", GPIOF, 14},
+        {"PF13", GPIOF, 13},
+        {"PG2",  GPIOG, 2},
+        {"PG3",  GPIOG, 3},
+        {"PG12", GPIOG, 12},
+        {"PG13", GPIOG, 13},
+        {"PC6",  GPIOC, 6},
+    };
+    /* Also check idle PA6 (MISO) level */
+    usb_cdc_puts("U6_DISC PA6_IDR=");
+    put_hex((GPIOA->IDR >> 6) & 1U, 1);
+    usb_cdc_puts(" SPI1_CR1=0x"); put_hex(SPI1_CR1, 4);
+    usb_cdc_puts("\r\n");
+
+    /* Try driving PC7 & PF7 high as well (were IDR=1 in car snapshot) */
+    gpio_out(GPIOC, 7, 1);
+    gpio_out(GPIOF, 7, 1);
+    delay_us(2000);
+
+    for (unsigned i = 0; i < sizeof(cands)/sizeof(cands[0]); i++) {
+        gpio_out(cands[i].g, cands[i].pin, 1);
+        uint16_t r0b_lo = u6_xfer_pin(cands[i].g, cands[i].pin, 0, 0x22C0U);
+        uint16_t r00_lo = u6_xfer_pin(cands[i].g, cands[i].pin, 0, 0x2000U);
+        uint16_t w2d_lo = u6_xfer_pin(cands[i].g, cands[i].pin, 0, 0x002DU);
+        uint16_t r00b_lo = u6_xfer_pin(cands[i].g, cands[i].pin, 0, 0x2000U);
+
+        gpio_out(cands[i].g, cands[i].pin, 0);
+        uint16_t r0b_hi = u6_xfer_pin(cands[i].g, cands[i].pin, 1, 0x22C0U);
+        uint16_t r00_hi = u6_xfer_pin(cands[i].g, cands[i].pin, 1, 0x2000U);
+
+        /* Restore idle level */
+        gpio_out(cands[i].g, cands[i].pin, (cands[i].pin == 6 || (cands[i].pin == 13 && cands[i].g == GPIOF) || cands[i].pin == 12) ? 0 : 1);
+
+        usb_cdc_puts(cands[i].name);
+        usb_cdc_puts(" LO:[0B="); put_hex(r0b_lo, 4);
+        usb_cdc_puts(" 00="); put_hex(r00_lo, 4);
+        usb_cdc_puts(" w2D="); put_hex(w2d_lo, 4);
+        usb_cdc_puts(" 00'="); put_hex(r00b_lo, 4);
+        usb_cdc_puts("] HI:[0B="); put_hex(r0b_hi, 4);
+        usb_cdc_puts(" 00="); put_hex(r00_hi, 4);
+        usb_cdc_puts("]\r\n");
+        usb_cdc_flush();
+        for (int k = 0; k < 2000; k++) usb_cdc_poll();
+    }
+    /* Also try SPI Mode 1 (CPHA=1) on PE3 and PE4 */
+    SPI1_CR1 = 0x0B65UL;
+    uint16_t m1_e3 = u6_xfer_pin(GPIOE, 3, 0, 0x22C0U);
+    uint16_t m1_e3_00 = u6_xfer_pin(GPIOE, 3, 0, 0x2000U);
+    SPI1_CR1 = 0x0B64UL;
+    usb_cdc_puts("MODE1 PE3: 0B="); put_hex(m1_e3, 4);
+    usb_cdc_puts(" 00="); put_hex(m1_e3_00, 4);
+    usb_cdc_puts("\r\nU6_DISC_END\r\n");
+}
+static void run_loopback_selftest(void) {
+    int prev = g_can_open;
+    uint8_t tx[8] = {0x02, 0x01, 0x0C, 0xAA, 0x55, 0x12, 0x34, 0x56};
+    int ok = 0;
+    if (can1_open(3, g_can_bitrate)) {
+        if (can1_tx_raw(0x18DB33F1UL, 1, 8, tx)) {
+            uint32_t t = 100000;
+            while (!(CAN1_RF0R & 3UL) && t--) {}
+            if (CAN1_RF0R & 3UL) {
+                uint32_t rir = CAN1_RI0R;
+                uint32_t rdl = CAN1_RDL0R;
+                uint32_t rdh = CAN1_RDH0R;
+                CAN1_RF0R |= (1UL << 5); /* RFOM0 */
+                if (((rir >> 3) == 0x18DB33F1UL) && rdl == 0xAA0C0102UL && rdh == 0x56341255UL) {
+                    ok = 1;
+                }
+            }
+        }
+    }
+    can1_close();
+    if (prev) can1_open(prev, g_can_bitrate);
+    usb_cdc_puts(ok ? "{\"loopback_selftest\":\"PASS\"}\r\n" : "{\"loopback_selftest\":\"FAIL\"}\r\n");
+}
+
+static void handle_slcan_line(const char *s, int len) {
+    if (len <= 0) return;
+    char c = s[0];
+    if (c == 'V') {
+        usb_cdc_puts("V0100\r");
+    } else if (c == 'N') {
+        usb_cdc_puts("N5310\r");
+    } else if (c == 'F') {
+        usb_cdc_puts("F00\r");
+    } else if (c == 'S' && len >= 2) {
+        if (s[1] == '5') { g_can_bitrate = 250000U; usb_cdc_puts("\r"); }
+        else if (s[1] == '6') { g_can_bitrate = 500000U; usb_cdc_puts("\r"); }
+        else usb_cdc_puts("\x07");
+    } else if (c == 'L') {
+        usb_cdc_puts(can1_open(1, g_can_bitrate) ? "\r" : "\x07");
+    } else if (c == 'O') {
+        usb_cdc_puts(can1_open(2, g_can_bitrate) ? "\r" : "\x07");
+    } else if (c == 'C') {
+        can1_close();
+        usb_cdc_puts("\r");
+    } else if (c == 't' || c == 'T') {
+        int ext = (c == 'T');
+        int id_len = ext ? 8 : 3;
+        if (len < 1 + id_len + 1) { usb_cdc_puts("\x07"); return; }
+        uint32_t id = 0;
+        for (int i = 0; i < id_len; i++) {
+            int n = hex_nibble(s[1 + i]);
+            if (n < 0) { usb_cdc_puts("\x07"); return; }
+            id = (id << 4) | (uint32_t)n;
+        }
+        int dlc = hex_nibble(s[1 + id_len]);
+        if (dlc < 0 || dlc > 8 || len < 1 + id_len + 1 + dlc * 2) { usb_cdc_puts("\x07"); return; }
+        uint8_t d[8] = {0};
+        for (int i = 0; i < dlc; i++) {
+            int hi = hex_nibble(s[2 + id_len + i * 2]);
+            int lo = hex_nibble(s[3 + id_len + i * 2]);
+            if (hi < 0 || lo < 0) { usb_cdc_puts("\x07"); return; }
+            d[i] = (uint8_t)((hi << 4) | lo);
+        }
+        if (!is_allowed_readonly_obd_tx(id, ext, (uint8_t)dlc, d)) {
+            g_tx_blocked++;
+            usb_cdc_puts("\x07");
+            return;
+        }
+        if (can1_tx_raw(id, ext, (uint8_t)dlc, d)) {
+            g_tx_frames++;
+            usb_cdc_puts(ext ? "Z\r" : "z\r");
+        } else {
+            usb_cdc_puts("\x07");
+        }
+    } else if (c == '?') {
+        emit_status_json();
+    } else if (c == 'B') {
+        run_loopback_selftest();
+    } else if (c == 'D') {
+        run_u6_discovery();
+    } else if (c == '~' && len >= 5 && s[1] == 'B' && s[2] == 'O' && s[3] == 'O' && s[4] == 'T') {
+        usb_cdc_puts("ENTERING_BOOTLOADER\r\n");
+        usb_cdc_flush();
+        for (int k = 0; k < 50000; k++) usb_cdc_poll();
+        USB_DCTL |= (1UL << 1);
+        delay_us(50000);
+        *(volatile uint32_t *)BOOT_MAGIC_ADDR = BOOT_MAGIC_VAL;
+        SCB_AIRCR = 0x05FA0004UL;
+        while (1) {}
+    } else {
+        usb_cdc_puts("\x07");
+    }
+}
+
+static void poll_can1_rx(void) {
+    while (CAN1_RF0R & 3UL) {
+        uint32_t rir = CAN1_RI0R;
+        uint32_t rdt = CAN1_RDT0R;
+        uint32_t rdl = CAN1_RDL0R;
+        uint32_t rdh = CAN1_RDH0R;
+        CAN1_RF0R |= (1UL << 5); /* Release FIFO 0 */
+        g_rx_frames++;
+
+        if (!usb_cdc_is_configured() || !g_can_open) continue;
+        int ext = (rir >> 2) & 1;
+        uint32_t id = ext ? (rir >> 3) : (rir >> 21);
+        uint8_t dlc = (uint8_t)(rdt & 0xFU);
+        if (dlc > 8) dlc = 8;
+        uint8_t d[8] = {
+            (uint8_t)(rdl & 0xFF), (uint8_t)((rdl >> 8) & 0xFF),
+            (uint8_t)((rdl >> 16) & 0xFF), (uint8_t)((rdl >> 24) & 0xFF),
+            (uint8_t)(rdh & 0xFF), (uint8_t)((rdh >> 8) & 0xFF),
+            (uint8_t)((rdh >> 16) & 0xFF), (uint8_t)((rdh >> 24) & 0xFF)
+        };
+        usb_cdc_puts(ext ? "T" : "t");
+        put_hex(id, ext ? 8 : 3);
+        put_hex(dlc, 1);
+        for (uint8_t i = 0; i < dlc; i++) put_hex(d[i], 2);
+        usb_cdc_puts("\r");
+    }
+}
+
+int main(void) {
+    SCB_VTOR = 0x08004000UL;
+    clock_init_168mhz();
+
+    /* Enable GPIOA..GPIOG + USB_OTG_HS (AHB1 bit 29) + CAN1 (APB1 bit 25) + SPI1 (APB2 bit 12) */
+    RCC_AHB1ENR |= 0x7FUL | (1UL << 29);
+    RCC_APB1ENR |= (1UL << 25);
+    RCC_APB2ENR |= (1UL << 12);
+
+    /* Match stock 5310 safe GPIO output levels */
+    gpio_out(GPIOC, 6, 0);
+    gpio_out(GPIOD, 3, 1);
+    gpio_out(GPIOE, 3, 1);  /* U6_CS HIGH (idle) */
+    gpio_out(GPIOF, 13, 0);
+    gpio_out(GPIOF, 14, 1);
+    gpio_out(GPIOG, 2, 1);
+    gpio_out(GPIOG, 3, 1);
+    gpio_out(GPIOG, 12, 0);
+    gpio_out(GPIOG, 13, 1);
+
+    /* USB-C: PB14 (OTG_HS_DM), PB15 (OTG_HS_DP) -> AF12 Very High Speed */
+    gpio_set_mode(GPIOB, 14, 2); gpio_set_af(GPIOB, 14, 12); GPIOB->OSPEEDR |= (3UL << 28);
+    gpio_set_mode(GPIOB, 15, 2); gpio_set_af(GPIOB, 15, 12); GPIOB->OSPEEDR |= (3UL << 30);
+
+    /* SPI1 to U6 (CARMD 52-1001-L): PB3 SCK, PA6 MISO, PA7 MOSI -> AF5 */
+    gpio_set_mode(GPIOB, 3, 2);  gpio_set_af(GPIOB, 3, 5);  GPIOB->OSPEEDR |= (2UL << 6);
+    gpio_set_mode(GPIOA, 6, 2);  gpio_set_af(GPIOA, 6, 5);  GPIOA->OSPEEDR |= (2UL << 12);
+    gpio_set_mode(GPIOA, 7, 2);  gpio_set_af(GPIOA, 7, 5);  GPIOA->OSPEEDR |= (2UL << 14);
+    /* SPI1: 16-bit Master, Mode 0, BR=/32 (2.625 MHz @ 84 MHz APB2), SSM|SSI|SPE -> 0x0B64 */
+    SPI1_CR1 = 0x0B64UL;
+
+    /* CAN1: PA11 RX, PA12 TX -> AF9 */
+    gpio_set_mode(GPIOA, 11, 2); gpio_set_af(GPIOA, 11, 9); GPIOA->OSPEEDR |= (2UL << 22);
+    gpio_set_mode(GPIOA, 12, 2); gpio_set_af(GPIOA, 12, 9); GPIOA->OSPEEDR |= (2UL << 24);
+
+    /* Wake U6 into HS-CAN (OBD-II pins 6 & 14) and bring up USB-C CDC */
+    u6_init_hscan();
+    usb_cdc_init();
+
+    char cmd_buf[48];
+    int cmd_len = 0;
+
+    while (1) {
+        if (SYST_CSR & (1UL << 16)) g_ms++;
+        usb_cdc_poll();
+        poll_can1_rx();
+
+        uint8_t ch;
+        while (usb_cdc_read_byte(&ch)) {
+            if (ch == '\r' || ch == '\n') {
+                if (cmd_len > 0) {
+                    cmd_buf[cmd_len] = '\0';
+                    handle_slcan_line(cmd_buf, cmd_len);
+                    cmd_len = 0;
+                    usb_cdc_flush();
+                }
+            } else if (cmd_len < (int)sizeof(cmd_buf) - 1) {
+                cmd_buf[cmd_len++] = (char)ch;
+            }
+        }
+    }
+}
+
+/* Minimal Cortex-M4 Startup */
+extern uint32_t _estack, _etext, _sdata, _edata, _sbss, _ebss;
+void Reset_Handler(void) {
+    uint32_t *src = &_etext, *dst = &_sdata;
+    while (dst < &_edata) *dst++ = *src++;
+    dst = &_sbss;
+    while (dst < &_ebss) *dst++ = 0;
+    main();
+    while (1) {}
+}
+void Default_Handler(void) { while (1) {} }
+
+__attribute__((section(".isr_vector")))
+const uint32_t g_pfnVectors[] = {
+    (uint32_t)&_estack,
+    (uint32_t)Reset_Handler,
+    (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler,
+    (uint32_t)Default_Handler,
+};

@@ -31,6 +31,10 @@ All findings below were captured directly from physical hardware (PCB silkscreen
     - **`PB3` (`SPI1_SCK`, AF5)** → **`TP21`**
     - **`PA7` (`SPI1_MOSI`, AF5)** → **`TP20`**
     - **`PA6` (`SPI1_MISO`, AF5)** → **`TP19`**
+    - **`PE3` (`SPI1_CS`, active-low GPIO OUT, pin 3)** → **`TP18`**
+  - **Decoded `CARMD 52-1001-L` HS-CAN (OBD-II pins 6 & 14) init sequence** (`evidence/5310_u6_spi1_12v_capture.txt`):
+    - 16-bit words `[op:4][reg:6][val:6]` (`0x0xxx` Write, `0x2xxx` Read):
+    - `r07=0x00 (0x01C0)`, `r06=0x00 (0x0180)`, `r00=0x2D (0x002D)`, `r01=0x07 (0x0047)`, `r02=0x00->0x01->0x19 (0x0080, 0x0081, 0x0099)`, `r03=0x01 (0x00C1)`, `r04=0x01 (0x0101)`.
   - **`CAN1`** (verified live in 2024 Honda Accord, `evidence/5310_car_periph_snapshot.json`):
     - **`PA11` (`AF9`) = `CAN1_RX`**, **`PA12` (`AF9`) = `CAN1_TX`** (completely independent of USB-C `PB14/PB15`!)
     - **`CAN1_BTR = 0x00380005`** → **`500,000 bps`** (`BRP=6, TS1=9, TS2=4, SJW=1` @ `42 MHz` APB1)

@@ -12,3 +12,4 @@ evidence/refs/*.pkg
 *.btsnoop
 *.log
 *.elf
+*.bin

@@ -200,6 +200,12 @@ static int mem_read32(uint32_t addr, uint32_t *out) {
     return dp_read(0x0C, out);      /* RDBUFF */
 }
 
+static int mem_write32(uint32_t addr, uint32_t val) {
+    int ack = ap_write(0x04, addr); /* TAR */
+    if (ack != 1) return ack;
+    return ap_write(0x0C, val);     /* DRW */
+}
+
 /* ---- UART Helpers ---- */
 static void uart_putc(char c) {
     while (!(USART2_ISR & (1UL << 7))) {} /* TXE */
@@ -436,6 +442,34 @@ int main(void) {
             uint32_t addr = 0, words = 1;
             if (parse_hex(&p, &addr) && parse_hex(&p, &words)) {
                 cmd_read_bin(addr, words);
+            }
+        } else if (line[0] == 'w') {
+            uint32_t addr = 0, val = 0;
+            if (parse_hex(&p, &addr) && parse_hex(&p, &val)) {
+                led_set(1);
+                dp_write(0x00, 0x1E);
+                int ack = mem_write32(addr, val);
+                uart_puts("W ack="); uart_puthex((uint32_t)ack, 1); uart_puts("\r\nEND\r\n");
+                led_set(0);
+            }
+        } else if (line[0] == 'f') {
+            /* Fast flash-word program: f <addr> <val> -> writes + waits FLASH_SR.BSY==0 */
+            uint32_t addr = 0, val = 0;
+            if (parse_hex(&p, &addr) && parse_hex(&p, &val)) {
+                led_set(1);
+                dp_write(0x00, 0x1E);
+                int ack = mem_write32(addr, val);
+                uint32_t sr = 0;
+                if (ack == 1) {
+                    for (int t = 0; t < 2000; t++) {
+                        ack = mem_read32(0x40023C0CUL, &sr);
+                        if (ack != 1 || !(sr & (1UL << 16))) break;
+                    }
+                }
+                uart_puts("F ack="); uart_puthex((uint32_t)ack, 1);
+                uart_puts(" sr=0x"); uart_puthex(sr, 8);
+                uart_puts("\r\nEND\r\n");
+                led_set(0);
             }
         } else {
             uart_puts("OK_PING\r\n");
