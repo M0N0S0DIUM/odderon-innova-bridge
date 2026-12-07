@@ -96,3 +96,56 @@ def test_analyze_captures_identifies_planted_mystery_hv_current_and_rpm(tmp_path
     assert "ECM-EngineControl" in md
     assert "019A" in md
     assert "0x7029" in md
+
+
+def test_gps_envelope_export_geojson_and_html_map(tmp_path: Path) -> None:
+    from odderon_innova_bridge.signal_analyzer import export_route_geojson, export_route_map_html
+
+    env_file = tmp_path / "accord-gps.jsonl"
+    frames = [
+        {
+            "schemaVersion": "1.1.0",
+            "routeId": "accord-test",
+            "gps": {"lat": 32.5100, "lon": -93.7500, "alt_m": 60.0, "grade_pct": 0.0},
+            "samples": [
+                {"namespace": "obd2", "signal": "vehicle_speed", "value": 20.0},
+                {"namespace": "obd2", "signal": "engine_speed", "value": 0.0},
+                {"namespace": "obd2", "signal": "hybrid_battery_remaining_charge", "value": 60.0},
+            ],
+        },
+        {
+            "schemaVersion": "1.1.0",
+            "routeId": "accord-test",
+            "gps": {"lat": 32.5110, "lon": -93.7500, "alt_m": 65.0, "grade_pct": 4.5},
+            "samples": [
+                {"namespace": "obd2", "signal": "vehicle_speed", "value": 45.0},
+                {"namespace": "obd2", "signal": "engine_speed", "value": 1800.0},
+                {"namespace": "obd2", "signal": "hybrid_battery_remaining_charge", "value": 59.5},
+            ],
+        },
+        {
+            "schemaVersion": "1.1.0",
+            "routeId": "accord-test",
+            "gps": {"lat": 32.5120, "lon": -93.7500, "alt_m": 61.0, "grade_pct": -3.6},
+            "samples": [
+                {"namespace": "obd2", "signal": "vehicle_speed", "value": 35.0},
+                {"namespace": "obd2", "signal": "engine_speed", "value": 0.0},
+                {"namespace": "obd2", "signal": "hybrid_battery_remaining_charge", "value": 60.5},
+            ],
+        },
+    ]
+    env_file.write_text("\n".join(json.dumps(f) for f in frames) + "\n", encoding="utf-8")
+
+    res = analyze_captures([env_file])
+    assert res["gps_points_count"] == 3
+    modes = [p["mode"] for p in res["gps_points"]]
+    assert modes == ["EV", "ICE", "REGEN"]
+
+    gj = export_route_geojson(res["gps_points"])
+    assert gj["type"] == "FeatureCollection"
+    assert gj["features"][0]["geometry"]["type"] == "LineString"
+    assert len(gj["features"]) == 4
+
+    html_doc = export_route_map_html(res["gps_points"])
+    assert "leaflet" in html_doc.lower()
+    assert "REGEN" in html_doc

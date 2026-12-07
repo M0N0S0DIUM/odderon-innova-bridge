@@ -23,6 +23,8 @@ from .hid_protocol import decode_hid_report_descriptor
 from .mqtt_pub import publish_json
 from .signal_analyzer import (
     analyze_captures,
+    export_route_geojson,
+    export_route_map_html,
     render_analysis_markdown,
     render_blackbox_summary_markdown,
     summarize_blackbox_records,
@@ -251,6 +253,8 @@ def build_parser() -> argparse.ArgumentParser:
     can.add_argument("--top", type=int, default=20, help="Maximum top correlations to report (default: 20)")
     can.add_argument("--min-r", type=float, default=0.45, help="Minimum |r| Pearson correlation threshold (default: 0.45)")
     can.add_argument("--out", help="Optional Markdown file path to save the analysis report")
+    can.add_argument("--map", help="Optional HTML file path to export interactive EV/ICE/Regen/Grade Leaflet route map")
+    can.add_argument("--geojson", help="Optional GeoJSON file path to export GPS + telemetry route features")
     can.add_argument("--json", action="store_true", help="Output raw JSON instead of formatted Markdown")
     return p
 
@@ -591,6 +595,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "can-analyze":
         res = analyze_captures(args.paths, top_n=args.top, min_abs_r=args.min_r)
+        gps_pts = res.get("gps_points", [])
+        if args.map:
+            mp = Path(args.map)
+            mp.parent.mkdir(parents=True, exist_ok=True)
+            mp.write_text(export_route_map_html(gps_pts), encoding="utf-8")
+            print(f"Saved interactive route map ({len(gps_pts)} GPS points) to {mp}", file=sys.stderr)
+        if args.geojson:
+            gp = Path(args.geojson)
+            gp.parent.mkdir(parents=True, exist_ok=True)
+            gp.write_text(json.dumps(export_route_geojson(gps_pts), indent=2), encoding="utf-8")
+            print(f"Saved GeoJSON ({len(gps_pts)} GPS points) to {gp}", file=sys.stderr)
         md = render_analysis_markdown(res)
         if args.out:
             out_p = Path(args.out)
@@ -598,7 +613,9 @@ def main(argv: list[str] | None = None) -> int:
             out_p.write_text(md, encoding="utf-8")
             print(f"Saved analysis report to {out_p}", file=sys.stderr)
         if args.json:
-            _emit(res, args.mqtt_broker, args.mqtt_topic)
+            # Omit full gps_points array from stdout JSON unless needed; keep count
+            compact = {k: v for k, v in res.items() if k != "gps_points"}
+            _emit(compact, args.mqtt_broker, args.mqtt_topic)
         else:
             print(md)
         return 0

@@ -93,6 +93,10 @@ def _hypothesis_for_target(target: str, r: float) -> str:
         return f"strong {sign} match with Throttle -> candidate pedal/intake/actuator position"
     if target == "ice_on":
         return f"strong {sign} match with ICE ON/OFF -> candidate hybrid state/clutch/generator flag"
+    if target == "grade_pct":
+        return f"strong {sign} match with Road Grade % -> candidate pitch/incline/torque/load sensor"
+    if target == "alt_m":
+        return f"strong {sign} match with Altitude -> candidate barometric/elevation sensor"
     return f"{sign} correlation with {target}"
 
 
@@ -243,11 +247,65 @@ def analyze_captures(
 
     blackbox_recs: list[dict[str, Any]] = []
     raw_stream_rows: list[dict[str, Any]] = []
+    gps_points: list[dict[str, Any]] = []
     ecu_names: dict[str, str] = {}
     mode09_info: dict[str, dict[str, Any]] = {}
     mode01_discovery: dict[str, list[dict[str, Any]]] = {}
     uds22_hits: dict[str, dict[str, Any]] = {}
     passive_can_ids: dict[str, int] = {}
+
+    def _extract_envelope_gps_point(rec: dict[str, Any]) -> dict[str, Any] | None:
+        g = rec.get("gps")
+        if not isinstance(g, dict) or "lat" not in g or "lon" not in g:
+            return None
+        pt: dict[str, Any] = {
+            "lat": float(g["lat"]),
+            "lon": float(g["lon"]),
+            "alt_m": g.get("alt_m"),
+            "grade_pct": g.get("grade_pct"),
+            "brg": g.get("brg"),
+            "acc_m": g.get("acc_m"),
+        }
+        if isinstance(rec.get("samples"), list):
+            for s in rec["samples"]:
+                sig = s.get("signal")
+                val = s.get("value")
+                if val is None:
+                    continue
+                if sig == "vehicle_speed":
+                    pt["kph"] = float(val)
+                elif sig == "engine_speed":
+                    pt["rpm"] = float(val)
+                elif sig == "hybrid_battery_remaining_charge":
+                    pt["soc"] = float(val)
+                elif sig == "coolant_temperature":
+                    pt["cool_c"] = float(val)
+                elif sig == "engine_load":
+                    pt["load"] = float(val)
+                elif sig == "throttle_position":
+                    pt["thr"] = float(val)
+                elif sig == "fuel_level":
+                    pt["fuel"] = float(val)
+                elif sig == "control_module_voltage":
+                    pt["vbus_v"] = float(val)
+                if "t_s" not in pt and isinstance(s.get("sampledAtMonotonicNs"), (int, float)):
+                    pt["t_s"] = round(float(s["sampledAtMonotonicNs"]) / 1e9, 2)
+        else:
+            for k in ("kph", "rpm", "soc", "thr", "load"):
+                if rec.get(k) is not None:
+                    pt[k] = float(rec[k])
+            if isinstance(rec.get("mono_ms"), (int, float)):
+                pt["t_s"] = round(float(rec["mono_ms"]) / 1000.0, 2)
+        kph = pt.get("kph", 0.0)
+        rpm = pt.get("rpm", 0.0)
+        pt["mph"] = round(kph * 0.621371, 1)
+        if kph < 0.5 and rpm < 50.0:
+            pt["mode"] = "STOP"
+        elif rpm >= 50.0:
+            pt["mode"] = "ICE"
+        else:
+            pt["mode"] = "EV"
+        return pt
 
     for f in files:
         for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -261,14 +319,26 @@ def analyze_captures(
             if not isinstance(rec, dict):
                 continue
 
+            # 0. Telemetry Envelope 1.1.0 with GPS (Odderon Vehicle 0.9.7+)
+            if rec.get("schemaVersion") and isinstance(rec.get("samples"), list):
+                gpt = _extract_envelope_gps_point(rec)
+                if gpt is not None:
+                    gps_points.append(gpt)
+                continue
+
             # 1. 5310 black-box record
             if "t" in rec and "f" in rec and "stage" not in rec and "raw" not in rec:
                 blackbox_recs.append(rec)
                 continue
 
-            # 2. Odderon Vehicle 0.9.6+ raw-stream row
+            # 2. Odderon Vehicle 0.9.6+ raw-stream row (may also carry gps)
             if "raw" in rec and isinstance(rec["raw"], dict) and "ts_ms" in rec:
                 raw_stream_rows.append(rec)
+                if isinstance(rec.get("gps"), dict):
+                    gpt = _extract_envelope_gps_point(rec)
+                    if gpt is not None and not gps_points:
+                        # Keep raw-stream GPS as fallback if no envelope file was passed
+                        pass
                 continue
 
             # 3. Discovery record (from either Odderon Vehicle 0.9.6+ or can-discover-deep)
@@ -315,6 +385,23 @@ def analyze_captures(
         row["_dsoc_dt"] = dsoc_dt
         rpm = row.get("rpm")
         row["_ice_on"] = (1.0 if float(rpm) > 50.0 else 0.0) if isinstance(rpm, (int, float)) else None
+        g = row.get("gps")
+        row["_grade_pct"] = float(g["grade_pct"]) if isinstance(g, dict) and isinstance(g.get("grade_pct"), (int, float)) else None
+        row["_alt_m"] = float(g["alt_m"]) if isinstance(g, dict) and isinstance(g.get("alt_m"), (int, float)) else None
+
+    if not gps_points:
+        for row in raw_stream_rows:
+            gpt = _extract_envelope_gps_point(row)
+            if gpt is not None:
+                gps_points.append(gpt)
+
+    # Mark EV points with rising SOC as REGEN on the GPS track
+    for i in range(1, len(gps_points)):
+        prev_soc = gps_points[i - 1].get("soc")
+        cur_soc = gps_points[i].get("soc")
+        if gps_points[i]["mode"] == "EV" and isinstance(prev_soc, (int, float)) and isinstance(cur_soc, (int, float)):
+            if cur_soc > prev_soc + 0.05:
+                gps_points[i]["mode"] = "REGEN"
 
     # Group candidate channels per unknown PID
     pid_series: dict[str, dict[str, list[tuple[float, dict[str, Any]]]]] = {}
@@ -343,6 +430,8 @@ def analyze_captures(
         ("load", "load"),
         ("dsoc_dt", "_dsoc_dt"),
         ("ice_on", "_ice_on"),
+        ("grade_pct", "_grade_pct"),
+        ("alt_m", "_alt_m"),
     )
 
     correlations: list[dict[str, Any]] = []
@@ -405,7 +494,125 @@ def analyze_captures(
         "uds22_positive_hits": sum(len(v) for v in uds22_hits.values()),
         "uds22_hits": uds22_hits,
         "passive_can_ids": passive_can_ids,
+        "gps_points_count": len(gps_points),
+        "gps_points": gps_points,
     }
+
+
+def export_route_geojson(gps_points: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build a standard GeoJSON FeatureCollection (route LineString + telemetry Point features)."""
+    features: list[dict[str, Any]] = []
+    if len(gps_points) >= 2:
+        coords = [
+            [p["lon"], p["lat"], p["alt_m"]] if isinstance(p.get("alt_m"), (int, float)) else [p["lon"], p["lat"]]
+            for p in gps_points
+        ]
+        features.append(
+            {
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": coords},
+                "properties": {"kind": "route", "points": len(gps_points)},
+            }
+        )
+    for p in gps_points:
+        coord = [p["lon"], p["lat"], p["alt_m"]] if isinstance(p.get("alt_m"), (int, float)) else [p["lon"], p["lat"]]
+        props = {k: v for k, v in p.items() if k not in ("lat", "lon") and v is not None}
+        features.append(
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": coord},
+                "properties": props,
+            }
+        )
+    return {"type": "FeatureCollection", "features": features}
+
+
+def export_route_map_html(gps_points: list[dict[str, Any]], title: str = "Odderon Hybrid Route Telemetry") -> str:
+    """Render a self-contained dark-mode interactive Leaflet route map colored by EV/ICE/Regen, SOC, Speed, or Grade."""
+    pts_json = json.dumps(gps_points)
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{title}</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  html, body, #map {{ margin:0; padding:0; width:100%; height:100%; background:#0a0e14; font-family:ui-monospace,monospace; color:#eef2f7; }}
+  .panel {{ position:fixed; top:12px; right:12px; z-index:1000; background:rgba(12,16,24,0.92); border:1px solid #263244; border-radius:10px; padding:12px 14px; font-size:12px; }}
+  .panel h3 {{ margin:0 0 8px 0; font-size:13px; color:#4fd1a5; }}
+  .btns button {{ background:#161e2b; color:#cbd5e1; border:1px solid #2d3b50; border-radius:6px; padding:5px 9px; margin:2px; cursor:pointer; font-family:inherit; font-size:11px; }}
+  .btns button.active {{ background:#1e3a34; color:#4fd1a5; border-color:#4fd1a5; }}
+  .legend {{ margin-top:8px; color:#94a3b8; font-size:11px; }}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel">
+  <h3>{title}</h3>
+  <div class="btns">
+    <button class="active" onclick="draw('mode', this)">EV / ICE / Regen</button>
+    <button onclick="draw('soc', this)">HV SOC %</button>
+    <button onclick="draw('mph', this)">Speed MPH</button>
+    <button onclick="draw('grade', this)">Hill Grade %</button>
+  </div>
+  <div class="legend" id="legend">Green=EV &middot; Amber=ICE &middot; Cyan=Regen &middot; Gray=Stop</div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const PTS = {pts_json};
+const map = L.map('map', {{ preferCanvas: true }});
+L.tileLayer('https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png', {{
+  attribution: '&copy; OpenStreetMap &copy; CARTO', maxZoom: 19
+}}).addTo(map);
+let layer = L.layerGroup().addTo(map);
+function colorFor(p, kind) {{
+  if (kind === 'mode') {{
+    if (p.mode === 'EV') return '#4fd1a5';
+    if (p.mode === 'REGEN') return '#48bfe3';
+    if (p.mode === 'ICE') return '#e8a855';
+    return '#64748b';
+  }}
+  if (kind === 'soc') {{
+    const s = p.soc ?? 50;
+    return s < 35 ? '#e06c65' : (s < 55 ? '#e8a855' : '#4fd1a5');
+  }}
+  if (kind === 'mph') {{
+    const m = p.mph ?? 0;
+    return m < 20 ? '#48bfe3' : (m < 50 ? '#4fd1a5' : '#e8a855');
+  }}
+  const g = p.grade_pct ?? 0;
+  return g > 2.5 ? '#e06c65' : (g < -2.5 ? '#48bfe3' : '#4fd1a5');
+}}
+function draw(kind, btn) {{
+  document.querySelectorAll('.btns button').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  const leg = document.getElementById('legend');
+  leg.innerHTML = kind === 'mode' ? 'Green=EV &middot; Amber=ICE &middot; Cyan=Regen &middot; Gray=Stop'
+    : kind === 'soc' ? 'Red &lt;35% &middot; Amber 35-55% &middot; Green &gt;55%'
+    : kind === 'mph' ? 'Cyan &lt;20 &middot; Green 20-50 &middot; Amber &gt;50 mph'
+    : 'Red Uphill &gt;2.5% &middot; Green Flat &middot; Cyan Downhill &lt;-2.5%';
+  layer.clearLayers();
+  for (let i = 1; i < PTS.length; i++) {{
+    const a = PTS[i-1], b = PTS[i];
+    L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {{ color: colorFor(b, kind), weight: 5, opacity: 0.9 }}).addTo(layer);
+  }}
+  for (let i = 0; i < PTS.length; i++) {{
+    const p = PTS[i];
+    const pop = `<b>${{p.mode}}</b> &middot; ${{p.mph ?? '--'}} mph &middot; ${{p.rpm ?? '--'}} RPM<br>`
+      + `HV SOC: ${{p.soc != null ? p.soc.toFixed(1) + '%' : '--'}} &middot; Load: ${{p.load != null ? p.load.toFixed(0) + '%' : '--'}}<br>`
+      + `Alt: ${{p.alt_m != null ? p.alt_m.toFixed(1) + 'm' : '--'}} &middot; Grade: ${{p.grade_pct != null ? p.grade_pct.toFixed(1) + '%' : '--'}}`;
+    L.circleMarker([p.lat, p.lon], {{ radius: 4, color: colorFor(p, kind), fillOpacity: 0.9, weight: 1 }}).bindPopup(pop).addTo(layer);
+  }}
+}}
+if (PTS.length > 0) {{
+  draw('mode', document.querySelector('.btns button'));
+  map.fitBounds(PTS.map(p => [p.lat, p.lon]), {{ padding: [30, 30] }});
+}}
+</script>
+</body>
+</html>
+"""
 
 
 def render_analysis_markdown(res: dict[str, Any]) -> str:
