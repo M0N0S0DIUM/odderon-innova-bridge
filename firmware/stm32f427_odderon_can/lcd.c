@@ -346,7 +346,7 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
                    uint32_t esr, uint8_t u6_r0b, int usb_ok, int muted,
                    const obd_live_t *obd, const dtc_state_t *dtcs,
                    const esp32_status_t *esp, const service_state_t *svc,
-                   const perf_graph_t *perf, const ui_nav_t *nav) {
+                   const perf_graph_t *perf, const ui_nav_t *nav, uint32_t ms) {
     reset_caches();
     lcd_fill_rect(0, 0, g_lcd_w, g_lcd_h, COL_BG);
     draw_header(view, svc->pro_unlocked);
@@ -437,7 +437,7 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
 
     uint8_t z[8] = {0};
     lcd_update_live(view, can_mode, auto_obd, bitrate, rx_cnt, tx_cnt, blk_cnt,
-                    esr, usb_ok, muted, 0, 0, z, 0, obd, dtcs, esp, svc, perf, nav, 0);
+                    esr, usb_ok, muted, 0, 0, z, 0, obd, dtcs, esp, svc, perf, nav, ms);
 }
 
 static void update_cluster_view(int can_mode, int auto_obd, uint32_t rx_cnt,
@@ -570,7 +570,8 @@ static void update_cluster_view(int can_mode, int auto_obd, uint32_t rx_cnt,
     }
 
     uint32_t fkey = (rx_cnt & 0xFFFFUL) ^ ((uint32_t)can_mode << 16) ^ ((uint32_t)auto_obd << 19)
-                  ^ ((uint32_t)usb_ok << 20) ^ ((uint32_t)esp->state << 21) ^ ((uint32_t)dtcs->total_listed << 24);
+                  ^ ((uint32_t)usb_ok << 20) ^ ((uint32_t)esp->state << 21) ^ ((uint32_t)dtcs->total_listed << 24)
+                  ^ ((uint32_t)metric << 30);
     if (fkey != g_c_foot) {
         g_c_foot = fkey;
         lcd_fill_rect(11, 212, 298, 18, COL_CARD);
@@ -583,7 +584,7 @@ static void update_cluster_view(int can_mode, int auto_obd, uint32_t rx_cnt,
         char rbuf[16] = "RX:";
         fmt_u32_dec(rx_cnt, &rbuf[3], 4);
         lcd_draw_str(152, 217, rbuf, (rx_cnt > 0) ? COL_WHITE : COL_MUTED, COL_CARD, 1);
-        lcd_draw_str(214, 217, "DTC  M  S:WIFI", COL_MUTED, COL_CARD, 1);
+        lcd_draw_str(214, 217, metric ? "ENT:KPH M:MENU" : "ENT:MPH M:MENU", COL_MUTED, COL_CARD, 1);
     }
 }
 
@@ -607,7 +608,8 @@ static void update_monitor_view(int can_mode, int auto_obd, uint32_t bitrate,
         lcd_draw_str((uint16_t)(c2x + 8), 62, usb_ok ? "USB READY" : "STANDALONE",
                      usb_ok ? COL_CYAN : COL_GREEN, COL_CARD, 2);
     }
-    if (rx_cnt != g_prev_rx) {
+    int rx_changed = (rx_cnt != g_prev_rx);
+    if (rx_changed) {
         g_prev_rx = rx_cnt;
         char buf[12]; fmt_u32_dec(rx_cnt, buf, 6);
         lcd_fill_rect(16, 126, (uint16_t)(cw - 12), 28, COL_CARD);
@@ -622,7 +624,7 @@ static void update_monitor_view(int can_mode, int auto_obd, uint32_t bitrate,
         lcd_draw_str((uint16_t)(c2x + 8), 144, "BLK:", COL_MUTED, COL_CARD, 1);
         lcd_draw_str((uint16_t)(c2x + 36), 144, bbuf, (blk_cnt > 0) ? COL_RED : COL_GREEN, COL_CARD, 1);
     }
-    if (last_dlc > 0 && (last_id != g_prev_id || rx_cnt != g_prev_rx)) {
+    if (last_dlc > 0 && (last_id != g_prev_id || rx_changed)) {
         g_prev_id = last_id;
         lcd_fill_rect(16, 189, 288, 18, COL_CARD);
         char line[48]; int p = 0;
@@ -660,7 +662,7 @@ static const char *dtc_family_hint(const char *code) {
 static void update_dtc_view(const dtc_state_t *dtcs) {
     uint32_t key = ((uint32_t)dtcs->has_mil) | ((uint32_t)dtcs->mil_on << 1)
                  | ((uint32_t)dtcs->scanning << 2) | ((uint32_t)dtcs->confirm_erase << 3)
-                 | ((uint32_t)dtcs->erase_done_flag << 4)
+                 | ((uint32_t)dtcs->erase_done_flag << 4) | ((uint32_t)dtcs->has_scanned << 5)
                  | ((uint32_t)dtcs->stored_cnt << 6)
                  | ((uint32_t)dtcs->pending_cnt << 11) | ((uint32_t)dtcs->uds_cnt << 16)
                  | ((uint32_t)dtcs->modules_found << 21) | ((uint32_t)dtcs->scroll_top << 26);
@@ -716,8 +718,15 @@ static void update_dtc_view(const dtc_state_t *dtcs) {
         lcd_draw_centered(160, 124, "DTCS CLEARED", COL_GREEN, COL_CARD, 2);
         lcd_draw_centered(160, 154, "MODE 04 + UDS 14 SENT", COL_MUTED, COL_CARD, 1);
     } else if (!dtcs->has_mil && dtcs->modules_found == 0 && dtcs->total_listed == 0) {
-        lcd_draw_centered(160, 124, "READY TO SCAN", COL_AMBER, COL_CARD, 2);
-        lcd_draw_centered(160, 154, "PLUG IN CAR & PRESS ENTER", COL_MUTED, COL_CARD, 1);
+        if (dtcs->has_scanned) {
+            lcd_draw_centered(160, 114, "NO CAR / 0 ECUS", COL_AMBER, COL_CARD, 2);
+            lcd_draw_centered(160, 144, "IGNITION ON & PRESS ENTER", COL_WHITE, COL_CARD, 1);
+            lcd_draw_centered(160, 166, "UP/DN:PAGE   M:TOOLS MENU", COL_MUTED, COL_CARD, 1);
+        } else {
+            lcd_draw_centered(160, 114, "READY TO SCAN", COL_AMBER, COL_CARD, 2);
+            lcd_draw_centered(160, 144, "PLUG IN CAR & PRESS ENTER", COL_WHITE, COL_CARD, 1);
+            lcd_draw_centered(160, 166, "UP/DN:PAGE   M:TOOLS MENU", COL_MUTED, COL_CARD, 1);
+        }
     } else if (dtcs->total_listed == 0) {
         lcd_draw_centered(160, 120, "ALL CLEAR", COL_GREEN, COL_CARD, 3);
         lcd_draw_centered(160, 158, "0 OBD + 0 UDS MODULE FAULTS", COL_MUTED, COL_CARD, 1);

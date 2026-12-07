@@ -28,7 +28,8 @@ static uint32_t g_bb_write_addr = BB_START_ADDR;
 static uint32_t g_bb_count = 0;
 
 static void bb_flash_wait(void) {
-    while (FLASH_SR & (1UL << 16)) {}
+    uint32_t t = 50000000U;
+    while ((FLASH_SR & (1UL << 16)) && t--) {}
 }
 
 static void bb_flash_unlock(void) {

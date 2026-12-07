@@ -32,6 +32,7 @@ typedef struct {
     int         confirm_erase;
     uint32_t    confirm_start_ms;
     int         erase_done_flag;
+    int         has_scanned;
     uint32_t    last_scan_ms;
 } dtc_state_t;
 
@@ -115,7 +116,7 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
                    uint32_t esr, uint8_t u6_r0b, int usb_ok, int muted,
                    const obd_live_t *obd, const dtc_state_t *dtcs,
                    const esp32_status_t *esp, const service_state_t *svc,
-                   const perf_graph_t *perf, const ui_nav_t *nav);
+                   const perf_graph_t *perf, const ui_nav_t *nav, uint32_t ms);
 
 void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
                      uint32_t rx_cnt, uint32_t tx_cnt, uint32_t blk_cnt,

@@ -86,7 +86,7 @@ typedef struct {
 #define BOOT_MAGIC_ADDR 0x2002FFF0UL
 #define BOOT_MAGIC_VAL  0xB00710ADUL
 
-static uint32_t g_ms = 0;
+static volatile uint32_t g_ms = 0;
 static uint32_t g_can_bitrate = 500000;
 static int      g_can_mscan = 0;        /* 0=HS-CAN pins 6&14, 1=MS-CAN pins 3&11 */
 static int      g_can_open = 0;         /* 0=closed, 1=listen-only, 2=obd-ro */
@@ -184,9 +184,32 @@ static void buzzer_tone(uint32_t half_us, uint32_t cycles) {
     }
     GPIOF->BSRR = (1UL << 7); /* PF7 idles HIGH (active-low piezo driver, matches stock idr=1) */
 }
-static void buzzer_click(void) { buzzer_tone(180, 5); }
-static void buzzer_chime(void) { buzzer_tone(250, 35); delay_us(15000); buzzer_tone(180, 45); }
-static void buzzer_alert(void) { buzzer_tone(320, 50); delay_us(25000); buzzer_tone(320, 50); }
+static void buzzer_tick(void) {
+    /* Cute crisp high pip for cursor/scroll ticks (~5.6 ms) */
+    buzzer_tone(155, 18);
+}
+static void buzzer_click(void) {
+    /* Cute bouncy 2-note upward micro-chirp for button presses (~12 ms) */
+    buzzer_tone(195, 16);
+    buzzer_tone(146, 20);
+}
+static void buzzer_back(void) {
+    /* Gentle 2-note downward pip-boop for back/cancel/no-car (~12.7 ms) */
+    buzzer_tone(155, 16);
+    buzzer_tone(215, 18);
+}
+static void buzzer_chime(void) {
+    /* Cheerful 3-note rising triad (C7 -> E7 -> G7, ~33 ms) */
+    buzzer_tone(238, 24);
+    buzzer_tone(189, 28);
+    buzzer_tone(159, 36);
+}
+static void buzzer_alert(void) {
+    /* Clear 2-tone attention double-boop for warnings/confirmations */
+    buzzer_tone(285, 35);
+    delay_us(18000);
+    buzzer_tone(240, 40);
+}
 
 /* ---- Clocks: 8 MHz HSE -> 168 MHz SYSCLK, 48 MHz USB, 42 MHz APB1, 84 MHz APB2 ---- */
 static void clock_init_168mhz(void) {
@@ -202,18 +225,19 @@ static void clock_init_168mhz(void) {
     while (((RCC_CFGR >> 2) & 3UL) != 2UL) {}
     SYST_RVR = 168000UL - 1UL;
     SYST_CVR = 0;
-    SYST_CSR = 5UL;
+    SYST_CSR = 7UL; /* ENABLE | TICKINT | CLKSOURCE (true 1 kHz hardware ISR) */
 }
 
 /* ---- U6 (CARMD 52-1001-L) SPI1 Driver (PB3 SCK, PA6 MISO, PA7 MOSI, PE3 CS) ---- */
 static uint16_t u6_spi_xfer(uint16_t word) {
+    uint32_t t;
     GPIOE->BSRR = (1UL << (3 + 16));
     delay_us(2);
-    while (!(SPI1_SR & (1UL << 1))) {}
+    t = 100000U; while (!(SPI1_SR & (1UL << 1)) && t--) {}
     SPI1_DR = word;
-    while (!(SPI1_SR & (1UL << 0))) {}
+    t = 100000U; while (!(SPI1_SR & (1UL << 0)) && t--) {}
     uint16_t rx = (uint16_t)SPI1_DR;
-    while (SPI1_SR & (1UL << 7)) {}
+    t = 100000U; while ((SPI1_SR & (1UL << 7)) && t--) {}
     delay_us(2);
     GPIOE->BSRR = (1UL << 3);
     delay_us(4);
@@ -571,7 +595,6 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
     int n_out = 0;
     uint32_t t0 = g_ms;
     while ((g_ms - t0) < wait_ms) {
-        if (SYST_CSR & (1UL << 16)) g_ms++;
         usb_cdc_poll();
         if (!(CAN1_RF0R & 3UL)) continue;
 
@@ -619,7 +642,6 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
                 }
                 uint32_t ct0 = g_ms;
                 while (copied < total && (g_ms - ct0) < 120U) {
-                    if (SYST_CSR & (1UL << 16)) g_ms++;
                     usb_cdc_poll();
                     if (!(CAN1_RF0R & 3UL)) continue;
                     uint32_t crir = CAN1_RI0R, crdl = CAN1_RDL0R, crdh = CAN1_RDH0R;
@@ -672,6 +694,7 @@ static void run_readonly_dtc_scan(void) {
     g_dtcs.scanning = 1;
     g_dtcs.confirm_erase = 0;
     g_dtcs.erase_done_flag = 0;
+    g_dtcs.has_mil = 0; g_dtcs.mil_on = 0; g_dtcs.mil_dtc_cnt = 0;
     g_dtcs.stored_cnt = 0; g_dtcs.pending_cnt = 0; g_dtcs.perm_cnt = 0; g_dtcs.uds_cnt = 0;
     g_dtcs.total_listed = 0; g_dtcs.scroll_top = 0; g_dtcs.modules_found = 0;
     g_uds_found_cnt = 0;
@@ -692,13 +715,14 @@ static void run_readonly_dtc_scan(void) {
     if (g_can_open == 2) {
         int ext29 = ((g_proto_idx & 1U) == 0U);
         obd_resp_t resps[6];
+        uint32_t rx_before = g_rx_frames;
 
-        /* 1. Mode 01 PID 01 (MIL & DTC count) with 29b/11b auto-detect */
+        /* 1. Mode 01 PID 01 (MIL & DTC count) with fast 29b/11b auto-detect */
         uint8_t r01[2] = { 0x01, 0x01 };
-        int n = obd_query_sync(r01, 2, ext29, resps, 6, 130);
+        int n = obd_query_sync(r01, 2, ext29, resps, 6, 95);
         if (n == 0) {
             ext29 ^= 1;
-            n = obd_query_sync(r01, 2, ext29, resps, 6, 130);
+            n = obd_query_sync(r01, 2, ext29, resps, 6, 95);
             if (n > 0) g_proto_idx = (uint8_t)((g_proto_idx & 2U) | (ext29 ? 0U : 1U));
         }
         for (int r = 0; r < n; r++) {
@@ -706,52 +730,62 @@ static void run_readonly_dtc_scan(void) {
             if (tx_id) record_uds_module(tx_id, resps[r].ext);
         }
 
-        /* 2. Standard OBD-II Modes 03 (Stored), 07 (Pending), 0A (Permanent) */
-        static const uint8_t MODES[3] = { 0x03, 0x07, 0x0A };
-        for (int mi = 0; mi < 3; mi++) {
-            uint8_t m = MODES[mi];
-            int cnt = obd_query_sync(&m, 1, ext29, resps, 6, 140);
-            for (int r = 0; r < cnt; r++) {
-                uint8_t tag = (uint8_t)(resps[r].ecu_id & 0xFFU);
-                for (uint8_t p = 2; (uint8_t)(p + 1) < resps[r].len; p += 2) {
-                    add_dtc_unique(resps[r].payload[p], resps[r].payload[p + 1], 0, 0, m, tag);
+        /* Fast short-circuit when no vehicle/CAN bus is attached (0 replies & 0 RX frames) */
+        int bus_alive = (n > 0) || (g_rx_frames != rx_before);
+        if (bus_alive) {
+            /* 2. Standard OBD-II Modes 03 (Stored), 07 (Pending), 0A (Permanent) */
+            static const uint8_t MODES[3] = { 0x03, 0x07, 0x0A };
+            for (int mi = 0; mi < 3; mi++) {
+                if (!((GPIOG->IDR >> 0) & 1U)) break; /* M button aborts scan immediately */
+                uint8_t m = MODES[mi];
+                int cnt = obd_query_sync(&m, 1, ext29, resps, 6, 130);
+                for (int r = 0; r < cnt; r++) {
+                    uint8_t tag = (uint8_t)(resps[r].ecu_id & 0xFFU);
+                    for (uint8_t p = 2; (uint8_t)(p + 1) < resps[r].len; p += 2) {
+                        add_dtc_unique(resps[r].payload[p], resps[r].payload[p + 1], 0, 0, m, tag);
+                    }
                 }
             }
-        }
 
-        /* 3. All-System Read-Only UDS 0x19 0x02 0x8F (Confirmed + Pending + TestFailed) */
-        uint8_t uds19[3] = { 0x19, 0x02, 0x8F };
-        int un = obd_query_sync(uds19, 3, ext29, resps, 6, 120);
-        parse_uds19_replies(resps, un);
+            /* 3. All-System Read-Only UDS 0x19 0x02 0x8F (Confirmed + Pending + TestFailed) */
+            if ((GPIOG->IDR >> 0) & 1U) {
+                uint8_t uds19[3] = { 0x19, 0x02, 0x8F };
+                int un = obd_query_sync(uds19, 3, ext29, resps, 6, 110);
+                parse_uds19_replies(resps, un);
 
-        if (ext29) {
-            /* 29-bit physical OEM modules (Honda/Acura/J1979-29b: PCM, TCM, VSA/ABS, EPS, SRS, Gauge, ADAS, HV, BCM) */
-            static const uint8_t MODS29[] = {
-                0x10, 0x11, 0x15, 0x18, 0x28, 0x30, 0x40, 0x50,
-                0x60, 0x62, 0x70, 0x80, 0xB0, 0xC0, 0xE0, 0xF0
-            };
-            for (uint8_t i = 0; i < (uint8_t)(sizeof(MODS29)); i++) {
-                uint32_t tx_id = 0x18DA00F1UL | ((uint32_t)MODS29[i] << 8);
-                int c = obd_query_id_sync(tx_id, 1, uds19, 3, resps, 2, 22);
-                parse_uds19_replies(resps, c);
-            }
-        } else {
-            /* 11-bit physical OEM modules (Powertrain 7E0..7E7 + ABS/SRS/BCM/EPS/IPC/ADAS) */
-            static const uint16_t MODS11[] = {
-                0x7E0, 0x7E1, 0x7E2, 0x7E3, 0x7E4, 0x7E5, 0x7E6, 0x7E7,
-                0x720, 0x726, 0x730, 0x737, 0x760, 0x7B0, 0x7C0, 0x7D0
-            };
-            for (uint8_t i = 0; i < (uint8_t)(sizeof(MODS11) / sizeof(MODS11[0])); i++) {
-                int c = obd_query_id_sync(MODS11[i], 0, uds19, 3, resps, 2, 22);
-                parse_uds19_replies(resps, c);
+                if (ext29) {
+                    static const uint8_t MODS29[] = {
+                        0x10, 0x11, 0x15, 0x18, 0x28, 0x30, 0x40, 0x50,
+                        0x60, 0x62, 0x70, 0x80, 0xB0, 0xC0, 0xE0, 0xF0
+                    };
+                    for (uint8_t i = 0; i < (uint8_t)(sizeof(MODS29)); i++) {
+                        if (!((GPIOG->IDR >> 0) & 1U)) break;
+                        uint32_t tx_id = 0x18DA00F1UL | ((uint32_t)MODS29[i] << 8);
+                        int c = obd_query_id_sync(tx_id, 1, uds19, 3, resps, 2, 22);
+                        parse_uds19_replies(resps, c);
+                    }
+                } else {
+                    static const uint16_t MODS11[] = {
+                        0x7E0, 0x7E1, 0x7E2, 0x7E3, 0x7E4, 0x7E5, 0x7E6, 0x7E7,
+                        0x720, 0x726, 0x730, 0x737, 0x760, 0x7B0, 0x7C0, 0x7D0
+                    };
+                    for (uint8_t i = 0; i < (uint8_t)(sizeof(MODS11) / sizeof(MODS11[0])); i++) {
+                        if (!((GPIOG->IDR >> 0) & 1U)) break;
+                        int c = obd_query_id_sync(MODS11[i], 0, uds19, 3, resps, 2, 22);
+                        parse_uds19_replies(resps, c);
+                    }
+                }
             }
         }
     }
 
     if (!prev_open && !g_auto_obd) can1_close();
     g_dtcs.scanning = 0;
+    g_dtcs.has_scanned = 1;
     g_dtcs.last_scan_ms = g_ms;
     if (g_dtcs.stored_cnt > 0 || g_dtcs.uds_cnt > 0 || g_dtcs.mil_on) buzzer_alert();
+    else if (g_dtcs.has_mil || g_dtcs.modules_found > 0) buzzer_chime();
+    else buzzer_back();
 }
 
 /* ---- Two-Step Hardware-Confirmed Safe DTC Clear (ONLY callable via physical ERASE + ENTER) ---- */
@@ -1244,13 +1278,14 @@ static void switch_view(int v) {
         g_nav.menu_cursor = view_to_tool_slot(v);
     }
     g_ui_view = v;
+    g_dtcs.confirm_erase = 0;
     g_svc.confirm_action = -1;
     g_nav.bb_confirm_clear = 0;
     if (v != 8) g_nav.bb_cleared_flag = 0;
     lcd_draw_view(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
                   g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
                   (uint8_t)(g_u6_status & 0xFFU), usb_cdc_is_configured(), g_muted,
-                  &g_obd, &g_dtcs, esp32_get_status(), &g_svc, &g_perf, &g_nav);
+                  &g_obd, &g_dtcs, esp32_get_status(), &g_svc, &g_perf, &g_nav, g_ms);
 }
 
 static void handle_slcan_line(const char *s, int len) {
@@ -1316,6 +1351,7 @@ static void handle_slcan_line(const char *s, int len) {
     else if (c == 'D') { run_u6_discovery(); }
     else if (c == 'I') { lcd_probe_report(); }
     else if (c == 'W' && len >= 2) {
+        if (g_stealth) { g_stealth = 0; lcd_set_backlight(1); }
         if (s[1] >= '0' && s[1] <= '8') switch_view(s[1] - '0');
         else switch_view((g_ui_view + 1) % 9);
         static const char *VR[9] = {
@@ -1554,6 +1590,7 @@ static void update_status_leds(void) {
 
 int main(void) {
     SCB_VTOR = 0x08004000UL;
+    __asm__ volatile("dsb\nisb\ncpsie i" ::: "memory");
     clock_init_168mhz();
 
     RCC_AHB1ENR |= 0x7FUL | (1UL << 29);
@@ -1609,6 +1646,7 @@ int main(void) {
     esp32_set_enabled(1, g_ms);
     switch_view(0);
     usb_cdc_init();
+    buzzer_chime();
 
     char cmd_buf[48];
     int cmd_len = 0;
@@ -1622,7 +1660,6 @@ int main(void) {
     int force_lcd = 0;
 
     while (1) {
-        if (SYST_CSR & (1UL << 16)) g_ms++;
         usb_cdc_poll();
         poll_can1_rx();
         poll_standalone_obd();
@@ -1662,57 +1699,60 @@ int main(void) {
             }
         }
 
-        /* Handle all 9 front-panel buttons: 18ms stability filter + 220ms re-press cooldown */
+        /* Handle all 9 front-panel buttons: true real-time 30ms stability filter + 220ms post-action cooldown */
         uint16_t raw_btn = read_buttons_mask();
         if (raw_btn != raw_btn_prev) {
             raw_btn_prev = raw_btn;
             btn_stable_ms = g_ms;
-        } else if ((g_ms - btn_stable_ms) >= 18U) {
+        } else if ((g_ms - btn_stable_ms) >= 30U) {
             debounced_btn = raw_btn;
         }
 
         uint16_t btn = debounced_btn;
         uint16_t pressed = (uint16_t)(btn & (uint16_t)(~prev_btn));
-        uint16_t nav_hold = (uint16_t)(btn & ((1U << 3) | (1U << 5)));
+        int can_repeat = (g_ui_view == 7 || g_ui_view == 4 || g_ui_view == 5
+                       || (g_ui_view == 2 && g_dtcs.total_listed > 4U));
+        uint16_t nav_hold = can_repeat ? (uint16_t)(btn & ((1U << 3) | (1U << 5))) : 0U;
         uint16_t trigger = 0;
+        int is_repeat = 0;
 
-        if (g_stealth && raw_btn != 0 && (g_ms - btn_lockout_ms) >= 250U) {
-            /* Wake immediately from Stealth Mode on any button touch */
-            trigger = raw_btn;
-            btn_lockout_ms = g_ms;
-        } else if (pressed && (g_ms - btn_lockout_ms) >= 220U) {
+        if (pressed && (g_ms - btn_lockout_ms) >= 220U) {
             trigger = pressed;
-            btn_lockout_ms = g_ms;
-            hold_next_ms = g_ms + 450U;
-        } else if (nav_hold && (btn == prev_btn) && (int32_t)(g_ms - hold_next_ms) >= 0) {
+            hold_next_ms = g_ms + 480U;
+        } else if (!g_stealth && nav_hold && (btn == prev_btn) && (int32_t)(g_ms - hold_next_ms) >= 0) {
             trigger = nav_hold;
-            hold_next_ms = g_ms + 180U;
+            is_repeat = 1;
+            hold_next_ms = g_ms + 170U;
         }
 
         if (trigger) {
             force_lcd = 1;
+            int need_resync = 0;
             if (g_stealth) {
                 /* Any front-panel button wakes display cleanly from Stealth Mode */
                 g_stealth = 0;
                 lcd_set_backlight(1);
                 switch_view(g_ui_view);
-                buzzer_click();
+                buzzer_chime();
+                need_resync = 1;
             } else if (g_dtcs.confirm_erase) {
                 /* 2-Step DTC Clear Confirmation: ONLY ENTER confirms, ANY other key cancels! */
                 if (trigger & (1U << 4)) {
                     execute_confirmed_dtc_clear();
+                    need_resync = 1;
                 } else {
                     g_dtcs.confirm_erase = 0;
-                    buzzer_click();
+                    buzzer_back();
                 }
             } else if (g_svc.confirm_action >= 0) {
                 /* 2-Step Service Action Confirmation: ONLY ENTER confirms, ANY other key cancels! */
                 if (trigger & (1U << 4)) {
                     execute_service_action(g_svc.confirm_action);
+                    need_resync = 1;
                 } else {
                     g_svc.confirm_action = -1;
                     set_svc_status("ACTION CANCELLED");
-                    buzzer_click();
+                    buzzer_back();
                 }
             } else if (g_nav.bb_confirm_clear) {
                 /* 2-Step Black-Box Wipe Confirmation */
@@ -1721,16 +1761,17 @@ int main(void) {
                     bb_clear_all();
                     g_nav.bb_cleared_flag = 1;
                     buzzer_chime();
+                    need_resync = 1;
                 } else {
                     g_nav.bb_confirm_clear = 0;
-                    buzzer_click();
+                    buzzer_back();
                 }
             } else if (trigger & (1U << 0)) {
                 /* #1 Red ERASE: Pro unlocked -> lock; DTC -> clear; BlackBox -> wipe; else Mute */
                 if (g_svc.pro_unlocked) {
                     g_svc.pro_unlocked = 0;
                     set_svc_status("LOCKED BACK TO READ-ONLY");
-                    buzzer_click();
+                    buzzer_back();
                 } else if (g_ui_view == 2) {
                     g_dtcs.confirm_erase = 1;
                     g_dtcs.confirm_start_ms = g_ms;
@@ -1742,77 +1783,100 @@ int main(void) {
                     buzzer_alert();
                 } else {
                     g_muted ^= 1;
-                    if (!g_muted) buzzer_click();
+                    if (!g_muted) buzzer_chime();
                 }
             } else {
-                buzzer_click();
                 if (trigger & (1U << 8)) {                    /* #9 LD -> Cluster <-> Graph/0-60 */
+                    buzzer_click();
                     switch_view((g_ui_view == 0) ? 5 : 0);
                 } else if (trigger & (1U << 7)) {             /* #8 M -> Toggle 2x4 Tools Menu */
                     if (g_ui_view == 7) {
+                        buzzer_back();
                         switch_view(g_prev_view);
                     } else {
+                        buzzer_click();
                         g_prev_view = g_ui_view;
                         g_nav.menu_cursor = view_to_tool_slot(g_ui_view);
                         switch_view(7);
                     }
                 } else if (trigger & (1U << 2)) {             /* #3 FF/DTC -> DTCs <-> Smog Readiness */
                     if (g_ui_view == 2) {
+                        buzzer_click();
                         switch_view(6);
                     } else {
+                        buzzer_click();
                         switch_view(2);
                         run_readonly_dtc_scan();
+                        need_resync = 1;
                     }
                 } else if (trigger & (1U << 1)) {             /* #2 S -> Wireless; press again on Wireless for Stealth */
                     if (g_ui_view == 3) {
+                        buzzer_back();
                         g_stealth = 1;
                         lcd_set_backlight(0);
+                        need_resync = 1;
                     } else {
+                        buzzer_click();
                         switch_view(3);
                     }
                 } else if (trigger & (1U << 3)) {             /* #4 UP */
                     if (g_ui_view == 7) {
+                        buzzer_tick();
                         g_nav.menu_cursor = (uint8_t)((g_nav.menu_cursor + 7U) % 8U);
                     } else if (g_ui_view == 4) {
+                        buzzer_tick();
                         g_svc.cursor = (uint8_t)((g_svc.cursor + 5U) % 6U);
                     } else if (g_ui_view == 5) {
+                        buzzer_tick();
                         g_perf.channel = (uint8_t)((g_perf.channel + 5U) % 6U);
                         g_perf.head = 0; g_perf.count = 0;
-                    } else if (g_ui_view == 2) {
-                        if (g_dtcs.scroll_top > 0) g_dtcs.scroll_top--;
+                    } else if (g_ui_view == 2 && g_dtcs.scroll_top > 0U) {
+                        buzzer_tick();
+                        g_dtcs.scroll_top--;
                     } else {
+                        buzzer_click();
                         uint8_t slot = view_to_tool_slot(g_ui_view);
                         switch_view(TOOL_ORDER[(slot + 7U) % 8U]);
                     }
                 } else if (trigger & (1U << 5)) {             /* #6 DOWN */
                     if (g_ui_view == 7) {
+                        buzzer_tick();
                         g_nav.menu_cursor = (uint8_t)((g_nav.menu_cursor + 1U) % 8U);
                     } else if (g_ui_view == 4) {
+                        buzzer_tick();
                         g_svc.cursor = (uint8_t)((g_svc.cursor + 1U) % 6U);
                     } else if (g_ui_view == 5) {
+                        buzzer_tick();
                         g_perf.channel = (uint8_t)((g_perf.channel + 1U) % 6U);
                         g_perf.head = 0; g_perf.count = 0;
-                    } else if (g_ui_view == 2) {
-                        if ((uint8_t)(g_dtcs.scroll_top + 4) < g_dtcs.total_listed) g_dtcs.scroll_top++;
+                    } else if (g_ui_view == 2 && (uint8_t)(g_dtcs.scroll_top + 4U) < g_dtcs.total_listed) {
+                        buzzer_tick();
+                        g_dtcs.scroll_top++;
                     } else {
+                        buzzer_click();
                         uint8_t slot = view_to_tool_slot(g_ui_view);
                         switch_view(TOOL_ORDER[(slot + 1U) % 8U]);
                     }
                 } else if (trigger & (1U << 4)) {             /* #5 ENTER -> Screen primary action */
                     if (g_ui_view == 7) {
+                        buzzer_chime();
                         uint8_t target = TOOL_ORDER[g_nav.menu_cursor & 7U];
                         switch_view(target);
-                        if (target == 2) run_readonly_dtc_scan();
+                        if (target == 2) {
+                            run_readonly_dtc_scan();
+                            need_resync = 1;
+                        }
                     } else if (g_ui_view == 0) {
-                        /* Cluster: live toggle Imperial (MPH/F) <-> Metric (KM/H/C) */
+                        buzzer_click();
                         g_nav.metric_units ^= 1;
                     } else if (g_ui_view == 1) {
-                        /* Monitor: zero RX/TX/blocked counters */
+                        buzzer_click();
                         g_rx_frames = 0; g_tx_frames = 0; g_tx_blocked = 0;
                     } else if (g_ui_view == 3) {
-                        /* Wireless: enter Stealth Mode (any button wakes) */
+                        buzzer_back();
                         g_stealth = 1;
                         lcd_set_backlight(0);
+                        need_resync = 1;
                     } else if (g_ui_view == 4) {
                         if (g_svc.cursor == 4 && g_svc.pro_unlocked) {
                             execute_service_action(4);
@@ -1822,18 +1886,33 @@ int main(void) {
                             buzzer_alert();
                         }
                     } else if (g_ui_view == 5) {
+                        buzzer_click();
                         perf_reset_run();
                     } else if (g_ui_view == 2) {
+                        buzzer_click();
                         run_readonly_dtc_scan();
+                        need_resync = 1;
                     } else if (g_ui_view == 8) {
+                        buzzer_click();
                         switch_view(7);
                     } else {
-                        switch_view(g_ui_view);
+                        buzzer_tick();
                     }
                 } else if (trigger & (1U << 6)) {             /* #7 LINK -> Toggle Wi-Fi + BLE Radio */
                     int was_on = (esp32_get_status()->state != ESP_OFF);
+                    if (was_on) buzzer_back(); else buzzer_chime();
                     esp32_set_enabled(!was_on, g_ms);
+                    need_resync = 1;
                 }
+            }
+            if (!is_repeat) btn_lockout_ms = g_ms;
+            if (need_resync) {
+                uint16_t now_btn = read_buttons_mask();
+                raw_btn_prev = now_btn;
+                debounced_btn = now_btn;
+                btn = now_btn;
+                btn_stable_ms = g_ms;
+                btn_lockout_ms = g_ms;
             }
         }
         prev_btn = btn;
@@ -1879,11 +1958,24 @@ void Reset_Handler(void) {
     while (1) {}
 }
 void Default_Handler(void) { while (1) {} }
+void SysTick_Handler(void) { g_ms++; }
 
 __attribute__((section(".isr_vector")))
-const uint32_t g_pfnVectors[] = {
-    (uint32_t)&_estack, (uint32_t)Reset_Handler,
-    (uint32_t)Default_Handler, (uint32_t)Default_Handler,
-    (uint32_t)Default_Handler, (uint32_t)Default_Handler,
-    (uint32_t)Default_Handler,
+const uint32_t g_pfnVectors[16] = {
+    (uint32_t)&_estack,         /*  0: Initial SP */
+    (uint32_t)Reset_Handler,    /*  1: Reset */
+    (uint32_t)Default_Handler,  /*  2: NMI */
+    (uint32_t)Default_Handler,  /*  3: HardFault */
+    (uint32_t)Default_Handler,  /*  4: MemManage */
+    (uint32_t)Default_Handler,  /*  5: BusFault */
+    (uint32_t)Default_Handler,  /*  6: UsageFault */
+    0,                          /*  7: Reserved */
+    0,                          /*  8: Reserved */
+    0,                          /*  9: Reserved */
+    0,                          /* 10: Reserved */
+    (uint32_t)Default_Handler,  /* 11: SVCall */
+    (uint32_t)Default_Handler,  /* 12: DebugMon */
+    0,                          /* 13: Reserved */
+    (uint32_t)Default_Handler,  /* 14: PendSV */
+    (uint32_t)SysTick_Handler,  /* 15: SysTick (1 kHz) */
 };
