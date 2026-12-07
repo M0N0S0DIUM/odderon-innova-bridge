@@ -8,6 +8,18 @@ Verified live on a **2024 Honda Accord Hybrid** (6 responding ECUs over 29-bit 5
 
 ---
 
+## Hardware & Firmware Photos
+
+| Live Custom Firmware (`READ-ONLY`) | `STM32F427ZIT6` (2 MB Flash) | `ESP32-WROOM-32D` + PCB Rev |
+| :---: | :---: | :---: |
+| ![Odderon 5310 live UI](docs/images/01-odderon-5310-live.jpg) | ![STM32F427ZIT6 macro](docs/images/02-stm32f427-swd.jpg) | ![ESP32-WROOM-32D and PCB silkscreen](docs/images/03-esp32-wroom-32d.jpg) |
+
+| `CARMD 52-1001-L` OBD ASIC | SPI1 Test Point Map (`TP18-TP21`) | Nucleo-G491RE Bench Bringup |
+| :---: | :---: | :---: |
+| ![CARMD 52-1001-L QFN-56](docs/images/04-carmd-52-1001-l-asic.jpg) | ![Annotated SPI1 test points](docs/images/05-spi1-testpoints-annotated.jpg) | ![Nucleo SWD and SPI bench setup](docs/images/06-nucleo-bench.jpg) |
+
+---
+
 ## Architecture Overview
 
 | Layer | Implementation | Highlights |
