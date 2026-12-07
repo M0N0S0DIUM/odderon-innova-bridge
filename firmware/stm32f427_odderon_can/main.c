@@ -1614,7 +1614,10 @@ int main(void) {
     int cmd_len = 0;
     uint32_t last_lcd_ms = 0;
     uint32_t btn_lockout_ms = 0;
+    uint32_t btn_stable_ms = 0;
     uint32_t hold_next_ms = 0;
+    uint16_t raw_btn_prev = 0;
+    uint16_t debounced_btn = 0;
     uint16_t prev_btn = 0;
     int force_lcd = 0;
 
@@ -1659,19 +1662,28 @@ int main(void) {
             }
         }
 
-        /* Handle all 9 front-panel buttons (snappy 95ms debounce + smooth UP/DOWN hold-to-repeat) */
-        uint16_t btn = read_buttons_mask();
+        /* Handle all 9 front-panel buttons with true 35ms stability filter + 180ms cooldown
+         * (eliminates rubber-dome contact bounce on both press AND release) */
+        uint16_t raw_btn = read_buttons_mask();
+        if (raw_btn != raw_btn_prev) {
+            raw_btn_prev = raw_btn;
+            btn_stable_ms = g_ms;
+        } else if ((g_ms - btn_stable_ms) >= 35U) {
+            debounced_btn = raw_btn;
+        }
+
+        uint16_t btn = debounced_btn;
         uint16_t pressed = (uint16_t)(btn & (uint16_t)(~prev_btn));
         uint16_t nav_hold = (uint16_t)(btn & ((1U << 3) | (1U << 5)));
         uint16_t trigger = 0;
 
-        if (pressed && (g_ms - btn_lockout_ms) >= 95U) {
+        if (pressed && (g_ms - btn_lockout_ms) >= 180U) {
             trigger = pressed;
             btn_lockout_ms = g_ms;
-            hold_next_ms = g_ms + 360U;
+            hold_next_ms = g_ms + 450U;
         } else if (nav_hold && (btn == prev_btn) && (int32_t)(g_ms - hold_next_ms) >= 0) {
             trigger = nav_hold;
-            hold_next_ms = g_ms + 130U;
+            hold_next_ms = g_ms + 180U;
         }
 
         if (trigger) {
