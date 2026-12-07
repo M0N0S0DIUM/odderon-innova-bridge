@@ -1,0 +1,302 @@
+{
+  "port": "/dev/ttyACM1",
+  "mode": "obd_readonly",
+  "bitrate": 500000,
+  "extended_29bit": true,
+  "readings": {
+    "0x00": [
+      {
+        "pid": "0x00",
+        "raw_hex": "90188011",
+        "ecu_id": "0x18daf1ef"
+      },
+      {
+        "pid": "0x00",
+        "raw_hex": "90188013",
+        "ecu_id": "0x18daf107"
+      },
+      {
+        "pid": "0x00",
+        "raw_hex": "98188013",
+        "ecu_id": "0x18daf106"
+      },
+      {
+        "pid": "0x00",
+        "raw_hex": "b63ca813",
+        "ecu_id": "0x18daf110"
+      },
+      {
+        "pid": "0x00",
+        "raw_hex": "98188013",
+        "ecu_id": "0x18daf101"
+      },
+      {
+        "pid": "0x00",
+        "raw_hex": "98188013",
+        "ecu_id": "0x18daf102"
+      }
+    ],
+    "0x0c": [
+      {
+        "pid": "0x0c",
+        "raw_hex": "0000",
+        "signal": "rpm",
+        "value": 0.0,
+        "unit": "rpm",
+        "ecu_id": "0x18daf1ef"
+      },
+      {
+        "pid": "0x0c",
+        "raw_hex": "0000",
+        "signal": "rpm",
+        "value": 0.0,
+        "unit": "rpm",
+        "ecu_id": "0x18daf107"
+      },
+      {
+        "pid": "0x0c",
+        "raw_hex": "0000",
+        "signal": "rpm",
+        "value": 0.0,
+        "unit": "rpm",
+        "ecu_id": "0x18daf101"
+      },
+      {
+        "pid": "0x0c",
+        "raw_hex": "0000",
+        "signal": "rpm",
+        "value": 0.0,
+        "unit": "rpm",
+        "ecu_id": "0x18daf110"
+      },
+      {
+        "pid": "0x0c",
+        "raw_hex": "0000",
+        "signal": "rpm",
+        "value": 0.0,
+        "unit": "rpm",
+        "ecu_id": "0x18daf102"
+      },
+      {
+        "pid": "0x0c",
+        "raw_hex": "0000",
+        "signal": "rpm",
+        "value": 0.0,
+        "unit": "rpm",
+        "ecu_id": "0x18daf106"
+      }
+    ],
+    "0x0d": [
+      {
+        "pid": "0x0d",
+        "raw_hex": "00",
+        "signal": "speed",
+        "value": 0.0,
+        "unit": "km/h",
+        "ecu_id": "0x18daf1ef"
+      },
+      {
+        "pid": "0x0d",
+        "raw_hex": "00",
+        "signal": "speed",
+        "value": 0.0,
+        "unit": "km/h",
+        "ecu_id": "0x18daf107"
+      },
+      {
+        "pid": "0x0d",
+        "raw_hex": "00",
+        "signal": "speed",
+        "value": 0.0,
+        "unit": "km/h",
+        "ecu_id": "0x18daf110"
+      },
+      {
+        "pid": "0x0d",
+        "raw_hex": "00",
+        "signal": "speed",
+        "value": 0.0,
+        "unit": "km/h",
+        "ecu_id": "0x18daf102"
+      },
+      {
+        "pid": "0x0d",
+        "raw_hex": "00",
+        "signal": "speed",
+        "value": 0.0,
+        "unit": "km/h",
+        "ecu_id": "0x18daf101"
+      },
+      {
+        "pid": "0x0d",
+        "raw_hex": "00",
+        "signal": "speed",
+        "value": 0.0,
+        "unit": "km/h",
+        "ecu_id": "0x18daf106"
+      }
+    ],
+    "0x05": [
+      {
+        "pid": "0x05",
+        "raw_hex": "44",
+        "signal": "coolant_temp",
+        "value": 28.0,
+        "unit": "C",
+        "ecu_id": "0x18daf106"
+      },
+      {
+        "pid": "0x05",
+        "raw_hex": "44",
+        "signal": "coolant_temp",
+        "value": 28.0,
+        "unit": "C",
+        "ecu_id": "0x18daf101"
+      },
+      {
+        "pid": "0x05",
+        "raw_hex": "44",
+        "signal": "coolant_temp",
+        "value": 28.0,
+        "unit": "C",
+        "ecu_id": "0x18daf102"
+      }
+    ],
+    "0x5b": [
+      {
+        "pid": "0x5b",
+        "raw_hex": "35",
+        "signal": "hv_battery_soc",
+        "value": 20.78,
+        "unit": "%",
+        "ecu_id": "0x18daf107"
+      },
+      {
+        "pid": "0x5b",
+        "raw_hex": "35",
+        "signal": "hv_battery_soc",
+        "value": 20.78,
+        "unit": "%",
+        "ecu_id": "0x18daf110"
+      },
+      {
+        "pid": "0x5b",
+        "raw_hex": "35",
+        "signal": "hv_battery_soc",
+        "value": 20.78,
+        "unit": "%",
+        "ecu_id": "0x18daf101"
+      }
+    ],
+    "0x42": [
+      {
+        "pid": "0x42",
+        "raw_hex": "389a",
+        "signal": "module_voltage",
+        "value": 14.49,
+        "unit": "V",
+        "ecu_id": "0x18daf1ef"
+      },
+      {
+        "pid": "0x42",
+        "raw_hex": "3958",
+        "signal": "module_voltage",
+        "value": 14.68,
+        "unit": "V",
+        "ecu_id": "0x18daf107"
+      },
+      {
+        "pid": "0x42",
+        "raw_hex": "38b5",
+        "signal": "module_voltage",
+        "value": 14.517,
+        "unit": "V",
+        "ecu_id": "0x18daf110"
+      },
+      {
+        "pid": "0x42",
+        "raw_hex": "37c8",
+        "signal": "module_voltage",
+        "value": 14.28,
+        "unit": "V",
+        "ecu_id": "0x18daf101"
+      },
+      {
+        "pid": "0x42",
+        "raw_hex": "3836",
+        "signal": "module_voltage",
+        "value": 14.39,
+        "unit": "V",
+        "ecu_id": "0x18daf102"
+      },
+      {
+        "pid": "0x42",
+        "raw_hex": "3840",
+        "signal": "module_voltage",
+        "value": 14.4,
+        "unit": "V",
+        "ecu_id": "0x18daf106"
+      }
+    ],
+    "0x2f": [
+      {
+        "pid": "0x2f",
+        "raw_hex": "79",
+        "signal": "fuel_level",
+        "value": 47.45,
+        "unit": "%",
+        "ecu_id": "0x18daf110"
+      }
+    ],
+    "0x11": [
+      {
+        "pid": "0x11",
+        "raw_hex": "2d",
+        "signal": "throttle",
+        "value": 17.65,
+        "unit": "%",
+        "ecu_id": "0x18daf1ef"
+      },
+      {
+        "pid": "0x11",
+        "raw_hex": "2d",
+        "signal": "throttle",
+        "value": 17.65,
+        "unit": "%",
+        "ecu_id": "0x18daf107"
+      },
+      {
+        "pid": "0x11",
+        "raw_hex": "2d",
+        "signal": "throttle",
+        "value": 17.65,
+        "unit": "%",
+        "ecu_id": "0x18daf106"
+      },
+      {
+        "pid": "0x11",
+        "raw_hex": "2d",
+        "signal": "throttle",
+        "value": 17.65,
+        "unit": "%",
+        "ecu_id": "0x18daf110"
+      },
+      {
+        "pid": "0x11",
+        "raw_hex": "2d",
+        "signal": "throttle",
+        "value": 17.65,
+        "unit": "%",
+        "ecu_id": "0x18daf101"
+      },
+      {
+        "pid": "0x11",
+        "raw_hex": "2d",
+        "signal": "throttle",
+        "value": 17.65,
+        "unit": "%",
+        "ecu_id": "0x18daf102"
+      }
+    ]
+  }
+}
