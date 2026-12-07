@@ -638,21 +638,304 @@ static void update_monitor_view(int can_mode, int auto_obd, uint32_t bitrate,
     }
 }
 
-static const char *dtc_family_hint(const char *code) {
-    char c0 = code[0], c1 = code[1], c2 = code[2];
-    if (c0 == 'U') return "CAN/COMM";
-    if (c0 == 'C') return "ABS/CHAS";
-    if (c0 == 'B') return "BODY/SRS";
-    if (c0 == 'P') {
-        if (c1 == '0' && c2 == '3') return "MISFIRE";
-        if (c1 == '0' && c2 == '4') return "EVAP/CAT";
-        if (c1 == '0' && c2 == '1') return "FUEL/AIR";
-        if (c1 == '0' && c2 == '2') return "INJECTOR";
-        if (c1 == '0' && c2 == '7') return "TRANS";
-        if (c1 == '0' && c2 == 'A') return "HYB/HV";
-        return "POWRTRN";
+typedef struct {
+    uint16_t    code;
+    const char *desc;
+} dtc_desc_t;
+
+static uint16_t dtc_code_to_u16(const char *s) {
+    uint16_t pfx = 0;
+    if (s[0] == 'C') pfx = 1U;
+    else if (s[0] == 'B') pfx = 2U;
+    else if (s[0] == 'U') pfx = 3U;
+    else if (s[0] != 'P') return 0xFFFFU;
+    uint16_t v = (uint16_t)(pfx << 14);
+    for (int i = 1; i < 5; i++) {
+        char c = s[i];
+        uint16_t nib;
+        if (c >= '0' && c <= '9') nib = (uint16_t)(c - '0');
+        else if (c >= 'A' && c <= 'F') nib = (uint16_t)(c - 'A' + 10);
+        else if (c >= 'a' && c <= 'f') nib = (uint16_t)(c - 'a' + 10);
+        else return 0xFFFFU;
+        if (i == 1) v |= (uint16_t)((nib & 3U) << 12);
+        else        v |= (uint16_t)(nib << ((4 - i) * 4));
     }
-    return "FAULT";
+    return v;
+}
+
+/* On-device offline SAE J2012 + Honda/Acura/Hybrid/ABS/SRS/CAN descriptions (<=28 chars) */
+static const dtc_desc_t DTC_DB[] = {
+    /* Powertrain: Cam/Fuel/Air/O2/Coolant/Throttle */
+    { 0x0010, "INTAKE CAM ACTUATOR B1" },
+    { 0x0011, "INTAKE CAM OVER-ADVANCED" },
+    { 0x0012, "INTAKE CAM OVER-RETARDED" },
+    { 0x0014, "EXHAUST CAM OVER-ADVANCED" },
+    { 0x0016, "CRANK/CAM CORREL B1 SEN A" },
+    { 0x0017, "CRANK/CAM CORREL B1 SEN B" },
+    { 0x0030, "HO2S HEATER CTRL B1S1" },
+    { 0x0031, "HO2S HEATER LOW B1S1" },
+    { 0x0032, "HO2S HEATER HIGH B1S1" },
+    { 0x0036, "HO2S HEATER CTRL B1S2" },
+    { 0x0037, "HO2S HEATER LOW B1S2" },
+    { 0x0038, "HO2S HEATER HIGH B1S2" },
+    { 0x0087, "FUEL RAIL PRESS TOO LOW" },
+    { 0x0088, "FUEL RAIL PRESS TOO HIGH" },
+    { 0x0100, "MAF SENSOR CIRCUIT" },
+    { 0x0101, "MAF SENSOR RANGE/PERF" },
+    { 0x0102, "MAF SENSOR LOW INPUT" },
+    { 0x0103, "MAF SENSOR HIGH INPUT" },
+    { 0x0106, "MAP SENSOR RANGE/PERF" },
+    { 0x0107, "MAP SENSOR CIRCUIT LOW" },
+    { 0x0108, "MAP SENSOR CIRCUIT HIGH" },
+    { 0x0112, "INTAKE AIR TEMP LOW" },
+    { 0x0113, "INTAKE AIR TEMP HIGH" },
+    { 0x0115, "COOLANT TEMP CIRCUIT" },
+    { 0x0116, "COOLANT TEMP RANGE/PERF" },
+    { 0x0117, "COOLANT TEMP CIRCUIT LOW" },
+    { 0x0118, "COOLANT TEMP CIRCUIT HIGH" },
+    { 0x0121, "TPS SENSOR A RANGE/PERF" },
+    { 0x0122, "TPS SENSOR A CIRCUIT LOW" },
+    { 0x0123, "TPS SENSOR A CIRCUIT HIGH" },
+    { 0x0128, "COOLANT THERMOSTAT STUCK" },
+    { 0x0130, "O2 SENSOR CIRCUIT B1S1" },
+    { 0x0131, "O2 SENSOR LOW VOLT B1S1" },
+    { 0x0132, "O2 SENSOR HIGH VOLT B1S1" },
+    { 0x0133, "O2 SENSOR SLOW RESP B1S1" },
+    { 0x0134, "O2 SENSOR NO ACTIV B1S1" },
+    { 0x0135, "O2 HEATER CIRCUIT B1S1" },
+    { 0x0137, "O2 SENSOR LOW VOLT B1S2" },
+    { 0x0138, "O2 SENSOR HIGH VOLT B1S2" },
+    { 0x0139, "O2 SENSOR SLOW RESP B1S2" },
+    { 0x0141, "O2 HEATER CIRCUIT B1S2" },
+    { 0x0171, "SYSTEM TOO LEAN (BANK 1)" },
+    { 0x0172, "SYSTEM TOO RICH (BANK 1)" },
+    { 0x0174, "SYSTEM TOO LEAN (BANK 2)" },
+    { 0x0175, "SYSTEM TOO RICH (BANK 2)" },
+    { 0x0191, "FUEL RAIL PRESS RANGE" },
+    { 0x0201, "INJECTOR CKT CYL 1" },
+    { 0x0202, "INJECTOR CKT CYL 2" },
+    { 0x0203, "INJECTOR CKT CYL 3" },
+    { 0x0204, "INJECTOR CKT CYL 4" },
+    { 0x0205, "INJECTOR CKT CYL 5" },
+    { 0x0206, "INJECTOR CKT CYL 6" },
+    { 0x0217, "ENGINE COOLANT OVERTEMP" },
+    { 0x0299, "TURBO UNDERBOOST COND" },
+    /* Misfire / Ignition / Crank / Cam */
+    { 0x0300, "RANDOM/MULTI MISFIRE" },
+    { 0x0301, "CYL 1 MISFIRE DETECTED" },
+    { 0x0302, "CYL 2 MISFIRE DETECTED" },
+    { 0x0303, "CYL 3 MISFIRE DETECTED" },
+    { 0x0304, "CYL 4 MISFIRE DETECTED" },
+    { 0x0305, "CYL 5 MISFIRE DETECTED" },
+    { 0x0306, "CYL 6 MISFIRE DETECTED" },
+    { 0x0307, "CYL 7 MISFIRE DETECTED" },
+    { 0x0308, "CYL 8 MISFIRE DETECTED" },
+    { 0x0325, "KNOCK SENSOR 1 CKT B1" },
+    { 0x0335, "CRANKSHAFT POS SENSOR A" },
+    { 0x0339, "CRANK SENSOR INTERMIT" },
+    { 0x0340, "CAMSHAFT POS SENSOR A" },
+    { 0x0341, "CAMSHAFT POS RANGE/PERF" },
+    { 0x0351, "IGNITION COIL A CKT" },
+    { 0x0352, "IGNITION COIL B CKT" },
+    { 0x0353, "IGNITION COIL C CKT" },
+    { 0x0354, "IGNITION COIL D CKT" },
+    /* Emissions / Cat / EVAP / EGR */
+    { 0x0401, "EGR FLOW INSUFFICIENT" },
+    { 0x0402, "EGR FLOW EXCESSIVE" },
+    { 0x0404, "EGR CONTROL RANGE/PERF" },
+    { 0x0420, "CAT EFFICIENCY LOW (B1)" },
+    { 0x0430, "CAT EFFICIENCY LOW (B2)" },
+    { 0x0440, "EVAP SYSTEM MALFUNCTION" },
+    { 0x0441, "EVAP INCORRECT PURGE" },
+    { 0x0442, "EVAP SMALL LEAK DETECT" },
+    { 0x0443, "EVAP PURGE VALVE CKT" },
+    { 0x0446, "EVAP VENT CONTROL CKT" },
+    { 0x0451, "EVAP PRESS SENSOR RANGE" },
+    { 0x0452, "EVAP PRESS SENSOR LOW" },
+    { 0x0453, "EVAP PRESS SENSOR HIGH" },
+    { 0x0455, "EVAP LARGE LEAK DETECT" },
+    { 0x0456, "EVAP VERY SMALL LEAK" },
+    { 0x0457, "EVAP LEAK (FUEL CAP)" },
+    { 0x0496, "EVAP HIGH PURGE FLOW" },
+    { 0x0497, "EVAP LOW PURGE FLOW" },
+    /* Speed / Idle / Voltage / Trans */
+    { 0x0500, "VEHICLE SPEED SENSOR A" },
+    { 0x0505, "IDLE AIR CONTROL SYS" },
+    { 0x0506, "IDLE RPM LOWER THAN EXP" },
+    { 0x0507, "IDLE RPM HIGHER THAN EXP" },
+    { 0x0562, "SYSTEM VOLTAGE LOW" },
+    { 0x0563, "SYSTEM VOLTAGE HIGH" },
+    { 0x0606, "ECM/PCM PROCESSOR FAULT" },
+    { 0x0685, "ECM/PCM POWER RELAY CKT" },
+    { 0x0700, "TRANS CTRL MIL REQUEST" },
+    { 0x0715, "INPUT SPEED SENSOR A" },
+    { 0x0720, "OUTPUT SPEED SENSOR CKT" },
+    { 0x0730, "INCORRECT GEAR RATIO" },
+    { 0x0741, "TCC STUCK OFF / PERF" },
+    { 0x0751, "SHIFT SOLENOID A PERF" },
+    { 0x0756, "SHIFT SOLENOID B PERF" },
+    { 0x0847, "TRANS PRESS SW B LOW" },
+    { 0x0848, "TRANS PRESS SW B HIGH" },
+    /* Hybrid / EV (P0Axx) */
+    { 0x0A00, "MOTOR ELEC COOLANT SEN" },
+    { 0x0A08, "DC/DC CONVERTER STATUS" },
+    { 0x0A0F, "HYBRID ENG FAIL TO START" },
+    { 0x0A1A, "GENERATOR CTRL MODULE" },
+    { 0x0A1F, "BATTERY ENERGY CTRL MOD" },
+    { 0x0A27, "HV BATTERY PWR OFF CKT" },
+    { 0x0A3F, "DRIVE MOTOR A POS SEN" },
+    { 0x0A78, "DRIVE MOTOR A INVERTER" },
+    { 0x0A7F, "HV PACK DETERIORATION" },
+    { 0x0A80, "REPLACE HV BATTERY PACK" },
+    { 0x0A82, "HV PACK COOLING FAN 1" },
+    { 0x0A90, "DRIVE MOTOR A PERF" },
+    { 0x0A93, "INVERTER A COOLING PERF" },
+    { 0x0A94, "DC/DC CONVERTER PERF" },
+    { 0x0AA6, "HV BATT ISOLATION FAULT" },
+    { 0x0AC0, "HV BATT CURRENT SEN A" },
+    { 0x0AC4, "HYBRID PCM MIL REQUEST" },
+    { 0x0AFB, "HV BATTERY VOLT HIGH" },
+    { 0x0AFC, "HV BATTERY VOLT LOW" },
+    /* Generic P2xxx + VTEC */
+    { 0x2101, "THROTTLE ACTUATOR RANGE" },
+    { 0x2135, "TPS A/B VOLT CORREL" },
+    { 0x2138, "APP D/E VOLT CORREL" },
+    { 0x2176, "THROTTLE IDLE NOT LEARN" },
+    { 0x2185, "COOLANT TEMP SEN 2 HIGH" },
+    { 0x2195, "O2 B1S1 STUCK LEAN" },
+    { 0x2196, "O2 B1S1 STUCK RICH" },
+    { 0x219A, "B1 AIR-FUEL IMBALANCE" },
+    { 0x2237, "O2 B1S1 POS CURR OPEN" },
+    { 0x2251, "O2 B1S1 NEG CURR OPEN" },
+    { 0x2270, "O2 B1S2 STUCK LEAN" },
+    { 0x2271, "O2 B1S2 STUCK RICH" },
+    { 0x2279, "INTAKE AIR SYSTEM LEAK" },
+    { 0x2413, "EGR SYSTEM PERFORMANCE" },
+    { 0x2422, "EVAP VENT STUCK CLOSED" },
+    { 0x2562, "TURBO BOOST POS SEN A" },
+    { 0x2646, "VTEC ROCKER ACT STUCK OFF" },
+    { 0x2647, "VTEC ROCKER ACT STUCK ON" },
+    { 0x2648, "VTEC ROCKER CTRL CKT LOW" },
+    { 0x2649, "VTEC ROCKER CTRL CKT HI" },
+    /* Honda / Acura OEM Powertrain & Hybrid (P1xxx / P3xxx) */
+    { 0x1009, "HONDA VTC ADVANCE FAULT" },
+    { 0x1077, "HONDA IMRC LOW RPM FAULT" },
+    { 0x1078, "HONDA IMRC HI RPM FAULT" },
+    { 0x1128, "HONDA MAP LOWER THAN EXP" },
+    { 0x1129, "HONDA MAP HIGHER THAN EXP" },
+    { 0x1157, "HONDA A/F SEN AFS HIGH" },
+    { 0x1172, "HONDA A/F SEN OUT OF RNG" },
+    { 0x1259, "HONDA VTEC SYSTEM FAULT" },
+    { 0x1297, "HONDA ELD VOLT LOW" },
+    { 0x1298, "HONDA ELD VOLT HIGH" },
+    { 0x1359, "HONDA CKP/TDC DISCONN" },
+    { 0x1361, "HONDA TDC INTERMITTENT" },
+    { 0x1362, "HONDA TDC NO SIGNAL" },
+    { 0x1399, "HONDA TEMP CYL MISFIRE" },
+    { 0x1433, "HONDA HV PACK DETERIOR" },
+    { 0x1454, "HONDA EVAP FTP SEN RNG" },
+    { 0x1456, "HONDA EVAP LEAK (TANK)" },
+    { 0x1457, "HONDA EVAP LEAK (CANIST)" },
+    { 0x145C, "HONDA EVAP PURGE FAULT" },
+    { 0x1491, "HONDA EGR INSUFF LIFT" },
+    { 0x1519, "HONDA IAC VALVE FAILURE" },
+    { 0x1549, "HONDA CHARGING VOLT LOW" },
+    { 0x1570, "HONDA HV CELL VOLT PROB" },
+    { 0x15A5, "HONDA HV CURR SEN RNG" },
+    { 0x1600, "HONDA HYBRID IMA/IMMD" },
+    { 0x1607, "HONDA ECM INTERNAL CKT" },
+    { 0x1659, "HONDA ETCS PWR RELAY" },
+    { 0x16BB, "HONDA DC-DC CHG CTRL" },
+    { 0x16BC, "HONDA BATT SENSOR FAULT" },
+    { 0x16DA, "HONDA HV COOLING FAN" },
+    { 0x16E3, "HONDA IBS COMM FAULT" },
+    { 0x1738, "HONDA 2ND CLUTCH SW" },
+    { 0x1739, "HONDA 3RD CLUTCH SW" },
+    { 0x1750, "HONDA CLUTCH SOL A/B" },
+    { 0x1890, "HONDA CVT SHIFT CTRL" },
+    { 0x1A00, "HONDA HYBRID MCM FAULT" },
+    { 0x1A10, "HONDA HV CONTACTOR CKT" },
+    { 0x1A20, "HONDA INVERTER OVERTEMP" },
+    { 0x3400, "HONDA VCM CYL DEACT B1" },
+    { 0x3497, "HONDA VCM CYL DEACT B2" },
+    /* Chassis / ABS / VSA / EPB / EPS (Cxxxx -> 0x4000 base) */
+    { 0x4020, "ABS PUMP MOTOR CONTROL" },
+    { 0x4031, "LF WHEEL SPEED SENSOR" },
+    { 0x4034, "RF WHEEL SPEED SENSOR" },
+    { 0x4035, "LF WHEEL SPEED CIRCUIT" },
+    { 0x4037, "LR WHEEL SPEED SENSOR" },
+    { 0x403A, "RR WHEEL SPEED SENSOR" },
+    { 0x4040, "RF WHEEL SPEED CIRCUIT" },
+    { 0x4045, "LR WHEEL SPEED CIRCUIT" },
+    { 0x4050, "RR WHEEL SPEED CIRCUIT" },
+    { 0x4051, "STEERING ANGLE SENSOR" },
+    { 0x4061, "LATERAL ACCEL SENSOR" },
+    { 0x4063, "YAW RATE SENSOR" },
+    { 0x5110, "HONDA VSA PWR SOURCE" },
+    { 0x5235, "HONDA VSA BRAKE PRESS" },
+    { 0x5555, "HONDA EPS MOTOR/TORQUE" },
+    { 0x5A00, "HONDA EPB ACTUATOR" },
+    { 0x5B00, "HONDA SAS NOT CALIBR" },
+    /* Body / SRS / Honda Sensing (Bxxxx -> 0x8000 base) */
+    { 0x8001, "DRIVER AIRBAG STG 1 SRS" },
+    { 0x8010, "PASS AIRBAG STG 1 SRS" },
+    { 0x8020, "LEFT SIDE AIRBAG SRS" },
+    { 0x8028, "RIGHT SIDE AIRBAG SRS" },
+    { 0x9000, "HONDA MICU INTERNAL" },
+    { 0x9168, "HONDA GAUGE LOST ECM" },
+    { 0x9169, "HONDA GAUGE LOST MICU" },
+    { 0x9205, "HONDA HVAC COMM FAULT" },
+    { 0xAA60, "HONDA SENSING CAM AIM" },
+    /* Network / CAN / Honda F-CAN (Uxxxx -> 0xC000 base) */
+    { 0xC001, "HIGH SPEED CAN BUS" },
+    { 0xC028, "VEHICLE COMM BUS A" },
+    { 0xC073, "CAN COMM BUS A OFF" },
+    { 0xC100, "LOST COMM WITH ECM/PCM" },
+    { 0xC101, "LOST COMM WITH TCM" },
+    { 0xC110, "LOST COMM DRIVE MOTOR" },
+    { 0xC111, "LOST COMM HV BATT MOD" },
+    { 0xC121, "LOST COMM ABS/VSA MOD" },
+    { 0xC122, "LOST COMM VSA MODULE" },
+    { 0xC126, "LOST COMM STEER ANGLE" },
+    { 0xC131, "LOST COMM EPS MODULE" },
+    { 0xC140, "LOST COMM BCM / MICU" },
+    { 0xC151, "LOST COMM SRS AIRBAG" },
+    { 0xC155, "LOST COMM GAUGE CLUSTER" },
+    { 0xC164, "LOST COMM HVAC MODULE" },
+    { 0xC235, "LOST COMM FRONT RADAR" },
+    { 0xC401, "INVALID DATA FROM ECM" },
+    { 0xC415, "INVALID DATA FROM ABS" },
+    { 0xC416, "INVALID DATA FROM VSA" },
+    { 0xC422, "INVALID DATA FROM BCM" },
+    { 0xD280, "HONDA F-CAN BUS OFF" },
+    { 0xD281, "HONDA F-CAN LOST ECM" },
+    { 0xD28D, "HONDA LOST COMM EPB" },
+    { 0xF000, "MODULE INTERNAL / AIM" },
+    { 0xF003, "MODULE BATT VOLT RANGE" }
+};
+
+static const char *dtc_describe_short(const char *code) {
+    uint16_t k = dtc_code_to_u16(code);
+    if (k != 0xFFFFU) {
+        for (uint32_t i = 0; i < (uint32_t)(sizeof(DTC_DB) / sizeof(DTC_DB[0])); i++) {
+            if (DTC_DB[i].code == k) return DTC_DB[i].desc;
+        }
+    }
+    char c0 = code[0], c1 = code[1], c2 = code[2];
+    if (c0 == 'U') return "CAN / NETWORK COMM FAULT";
+    if (c0 == 'C') return "CHASSIS / ABS / VSA / EPS";
+    if (c0 == 'B') return "BODY / SRS / CABIN FAULT";
+    if (c0 == 'P') {
+        if (c1 == '0' && c2 == '3') return "IGNITION / MISFIRE FAULT";
+        if (c1 == '0' && c2 == '4') return "EMISSIONS / EVAP / CAT";
+        if (c1 == '0' && c2 == '1') return "FUEL / AIR METERING";
+        if (c1 == '0' && c2 == '2') return "FUEL / INJECTOR SYSTEM";
+        if (c1 == '0' && c2 == '7') return "TRANSMISSION SYSTEM";
+        if (c1 == '0' && c2 == 'A') return "HYBRID / HV PROPULSION";
+        if (c1 == '1')              return "OEM POWERTRAIN FAULT";
+        return "POWERTRAIN FAULT";
+    }
+    return "DIAGNOSTIC FAULT CODE";
 }
 
 static void update_dtc_view(const dtc_state_t *dtcs) {
@@ -727,24 +1010,39 @@ static void update_dtc_view(const dtc_state_t *dtcs) {
         lcd_draw_centered(160, 120, "ALL CLEAR", COL_GREEN, COL_CARD, 3);
         lcd_draw_centered(160, 158, "0 OBD + 0 UDS MODULE FAULTS", COL_MUTED, COL_CARD, 1);
     } else {
-        /* Show 4 rows x 1 rich line each (code + ECU hex + subsystem hint + kind) */
+        /* Show 4 rich 2-line rows: Big DTC code + on-device Honda/SAE description + ECU & status */
         for (uint8_t row = 0; row < 4U; row++) {
             uint8_t idx = (uint8_t)(dtcs->scroll_top + row);
             if (idx >= dtcs->total_listed) break;
-            uint16_t y = (uint16_t)(98U + row * 25U);
+            uint16_t y = (uint16_t)(95U + row * 25U);
+            if (row > 0U) lcd_fill_rect(14, (uint16_t)(y - 2U), 292, 1, COL_BORDER);
             const dtc_entry_t *e = &dtcs->list[idx];
             uint16_t col = (e->kind == 3 || e->kind == 19) ? COL_RED : COL_AMBER;
-            lcd_draw_str(18, y, e->code, col, COL_CARD, 2);
+            lcd_draw_str(16, (uint16_t)(y + 3U), e->code, col, COL_CARD, 2);
+
+            uint16_t dx = (str_len_u16(e->code) > 5U) ? 118U : 86U;
+            lcd_draw_str(dx, (uint16_t)(y + 1U), dtc_describe_short(e->code), COL_WHITE, COL_CARD, 1);
 
             char meta[24];
             meta[0] = 'E'; meta[1] = 'C'; meta[2] = 'U'; meta[3] = ':';
             fmt_u32_hex(e->ecu_tag, &meta[4], 2);
-            meta[6] = ' '; meta[7] = '\0';
-            lcd_draw_str(136, (uint16_t)(y + 4), meta, COL_CYAN, COL_CARD, 1);
-            lcd_draw_str(182, (uint16_t)(y + 4), dtc_family_hint(e->code), COL_MUTED, COL_CARD, 1);
+            meta[6] = '\0';
+            lcd_draw_str(dx, (uint16_t)(y + 12U), meta, COL_CYAN, COL_CARD, 1);
 
-            const char *ktag = (e->kind == 3) ? "STR" : (e->kind == 7 ? "PND" : (e->kind == 10 ? "PRM" : (e->kind == 19 ? "UDS" : "UPN")));
-            lcd_draw_str(264, (uint16_t)(y + 4), ktag, col, COL_CARD, 1);
+            const char *ktag = (e->kind == 3) ? "STORED"
+                             : (e->kind == 7 ? "PENDING"
+                             : (e->kind == 10 ? "PERMANENT"
+                             : (e->kind == 19 ? "UDS CONF" : "UDS PEND")));
+            lcd_draw_str((uint16_t)(dx + 48U), (uint16_t)(y + 12U), ktag, col, COL_CARD, 1);
+
+            if (row == 0U && dtcs->total_listed > 4U) {
+                char pg[10];
+                fmt_u32_dec((uint32_t)(dtcs->scroll_top + 1U), pg, 1);
+                uint16_t pn = str_len_u16(pg);
+                pg[pn++] = '/';
+                fmt_u32_dec(dtcs->total_listed, &pg[pn], 1);
+                lcd_draw_str(276, (uint16_t)(y + 12U), pg, COL_MUTED, COL_CARD, 1);
+            }
         }
     }
 }
@@ -903,11 +1201,12 @@ static void fmt_trim_pct(uint8_t raw, char *buf) {
     buf[n++] = '%'; buf[n] = '\0';
 }
 
-static void update_graph_view(const obd_live_t *obd, const perf_graph_t *perf, uint32_t ms) {
+static void update_graph_view(const obd_live_t *obd, const perf_graph_t *perf, int metric, uint32_t ms) {
     uint32_t live_ms = (perf->run_state == 2) ? (ms - perf->launch_ms) : 0U;
     uint32_t key = (((uint32_t)perf->channel) | ((uint32_t)perf->head << 4)
                  | ((uint32_t)perf->count << 11) | ((uint32_t)perf->run_state << 18)
-                 | ((uint32_t)perf->peak_mph << 21)) ^ (live_ms / 100U) ^ ((uint32_t)obd->vbus_mv << 3);
+                 | ((uint32_t)perf->peak_mph << 21) | ((uint32_t)metric << 31))
+                 ^ (live_ms / 100U) ^ ((uint32_t)obd->vbus_mv << 3);
     if (key == g_c_graph) return;
     g_c_graph = key;
 
@@ -916,13 +1215,16 @@ static void update_graph_view(const obd_live_t *obd, const perf_graph_t *perf, u
         "LIVE: 12V BUS VOLTS", "LIVE: THROTTLE (%)", "LIVE: COOLANT (F)"
     };
     uint8_t ch = (perf->channel < 6U) ? perf->channel : 0U;
+    const char *ch_title = CHNAMES[ch];
+    if (metric && ch == 0U) ch_title = "LIVE: SPEED (KM/H)";
+    else if (metric && ch == 5U) ch_title = "LIVE: COOLANT (C)";
     char vbuf[16];
     vbuf[0] = '-'; vbuf[1] = '-'; vbuf[2] = '\0';
     uint16_t gcol = COL_GREEN;
 
     if (ch == 0 && obd->has_speed) {
-        uint32_t mph = ((uint32_t)obd->speed_kph * 621U + 500U) / 1000U;
-        fmt_u32_dec(mph, vbuf, 1); gcol = COL_CYAN;
+        uint32_t spd = metric ? (uint32_t)obd->speed_kph : (((uint32_t)obd->speed_kph * 621U + 500U) / 1000U);
+        fmt_u32_dec(spd, vbuf, 1); gcol = COL_CYAN;
     } else if (ch == 1 && obd->has_rpm) {
         fmt_u32_dec(obd->rpm, vbuf, 1); gcol = COL_AMBER;
     } else if (ch == 2 && obd->has_soc) {
@@ -936,15 +1238,16 @@ static void update_graph_view(const obd_live_t *obd, const perf_graph_t *perf, u
         fmt_u32_dec(pct, vbuf, 1); uint16_t n = str_len_u16(vbuf); vbuf[n++] = '%'; vbuf[n] = '\0';
         gcol = COL_AMBER;
     } else if (ch == 5 && obd->has_coolant) {
-        int f = ((int)obd->coolant_c * 9) / 5 + 32;
-        int p = 0; if (f < 0) { vbuf[p++] = '-'; f = -f; }
-        fmt_u32_dec((uint32_t)f, &vbuf[p], 1); uint16_t n = str_len_u16(vbuf); vbuf[n++] = 'F'; vbuf[n] = '\0';
+        int tv = metric ? (int)obd->coolant_c : (((int)obd->coolant_c * 9) / 5 + 32);
+        int p = 0; if (tv < 0) { vbuf[p++] = '-'; tv = -tv; }
+        fmt_u32_dec((uint32_t)tv, &vbuf[p], 1); uint16_t n = str_len_u16(vbuf);
+        vbuf[n++] = metric ? 'C' : 'F'; vbuf[n] = '\0';
         gcol = COL_RED;
     }
 
     /* Top header line inside graph card */
     lcd_fill_rect(12, 44, 296, 18, COL_CARD);
-    lcd_draw_str(16, 48, CHNAMES[ch], COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(16, 48, ch_title, COL_MUTED, COL_CARD, 1);
     lcd_draw_str(222, 45, vbuf, gcol, COL_CARD, 2);
 
     /* 280 x 70 live oscilloscope sparkline plot (70 samples x 4px wide) */
@@ -989,9 +1292,10 @@ static void update_graph_view(const obd_live_t *obd, const perf_graph_t *perf, u
 
     char pk[24];
     pk[0] = 'P'; pk[1] = 'K'; pk[2] = ':'; pk[3] = '\0';
-    fmt_u32_dec(perf->peak_mph, &pk[3], 1);
+    uint32_t pk_val = metric ? (((uint32_t)perf->peak_mph * 1609U + 500U) / 1000U) : (uint32_t)perf->peak_mph;
+    fmt_u32_dec(pk_val, &pk[3], 1);
     lcd_draw_str(16, 184, pk, COL_WHITE, COL_CARD, 1);
-    lcd_draw_str(62, 184, "MPH", COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(62, 184, metric ? "KPH" : "MPH", COL_MUTED, COL_CARD, 1);
     if (perf->best_0_60_ms > 0) {
         char bs[12]; fmt_tenths_s(perf->best_0_60_ms, bs);
         lcd_draw_str(96, 184, "BEST:", COL_MUTED, COL_CARD, 1);
@@ -1026,12 +1330,12 @@ static void draw_im_pill(uint16_t x, uint16_t y, const char *name, int avail, in
     lcd_draw_centered((uint16_t)(x + 34U), (uint16_t)(y + 16U), st, fg, bg, 1);
 }
 
-static void update_readiness_view(const obd_live_t *obd, const dtc_state_t *dtcs) {
+static void update_readiness_view(const obd_live_t *obd, const dtc_state_t *dtcs, int metric) {
     uint32_t key = (((uint32_t)obd->has_readiness) | ((uint32_t)obd->im_b << 1)
                  | ((uint32_t)obd->im_c << 9) | ((uint32_t)obd->im_d << 17))
                  ^ ((uint32_t)obd->load_raw << 2) ^ ((uint32_t)obd->stft_raw << 10)
                  ^ ((uint32_t)obd->ltft_raw << 18) ^ ((uint32_t)(obd->iat_c + 100) << 5)
-                 ^ ((uint32_t)dtcs->mil_on << 29);
+                 ^ ((uint32_t)dtcs->mil_on << 29) ^ ((uint32_t)metric << 30);
     if (key == g_c_rdy) return;
     g_c_rdy = key;
 
@@ -1088,9 +1392,10 @@ static void update_readiness_view(const obd_live_t *obd, const dtc_state_t *dtcs
         if (v < -10 || v > 10) pcol[2] = COL_AMBER;
     }
     if (obd->has_iat) {
-        int f = ((int)obd->iat_c * 9) / 5 + 32;
-        int p = 0; if (f < 0) { pval[3][p++] = '-'; f = -f; }
-        fmt_u32_dec((uint32_t)f, &pval[3][p], 1); uint16_t n = str_len_u16(pval[3]); pval[3][n++] = 'F'; pval[3][n] = '\0';
+        int tv = metric ? (int)obd->iat_c : (((int)obd->iat_c * 9) / 5 + 32);
+        int p = 0; if (tv < 0) { pval[3][p++] = '-'; tv = -tv; }
+        fmt_u32_dec((uint32_t)tv, &pval[3][p], 1); uint16_t n = str_len_u16(pval[3]);
+        pval[3][n++] = metric ? 'C' : 'F'; pval[3][n] = '\0';
     }
 
     for (int i = 0; i < 4; i++) {
@@ -1246,9 +1551,9 @@ void lcd_update_live(int view, int can_mode, int auto_obd, uint32_t bitrate,
     } else if (view == 4) {
         update_service_view(svc, ms);
     } else if (view == 5) {
-        update_graph_view(obd, perf, ms);
+        update_graph_view(obd, perf, nav->metric_units, ms);
     } else if (view == 6) {
-        update_readiness_view(obd, dtcs);
+        update_readiness_view(obd, dtcs, nav->metric_units);
     } else if (view == 7) {
         update_menu_view(dtcs, esp, svc, nav);
     } else {
