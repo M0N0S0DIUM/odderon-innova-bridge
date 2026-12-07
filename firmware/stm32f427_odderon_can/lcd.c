@@ -143,16 +143,6 @@ void lcd_hw_init(void) {
     lcd_delay_ms(10);
 }
 
-void lcd_set_backlight(int on) {
-    if (on) {
-        lcd_cmd(0x29); /* Display ON */
-        lcd_pin_out(GPIOC_L, 7, 1);
-    } else {
-        lcd_pin_out(GPIOC_L, 7, 0);
-        lcd_cmd(0x28); /* Display OFF */
-    }
-}
-
 static void probe_reg(const char *name, uint8_t reg, int count) {
     usb_cdc_puts(name);
     usb_cdc_puts("=");
@@ -297,6 +287,22 @@ void lcd_show_banner(const char *title, const char *sub) {
     lcd_draw_box(20, 72, 280, 116, COL_CARD, COL_GREEN);
     lcd_draw_centered(160, 102, title, COL_WHITE, COL_CARD, 3);
     lcd_draw_centered(160, 148, sub, COL_CYAN, COL_CARD, 2);
+}
+
+void lcd_set_backlight(int on) {
+    if (on) {
+        lcd_pin_out(GPIOC_L, 7, 1);
+        lcd_cmd(0x29); /* Display ON */
+    } else {
+        /* Keep panel driven (0x29) and fill pure black (0x0000): sending 0x28 on a normally-white
+         * TFT makes the panel turn solid white if the LED rail stays powered. */
+        lcd_cmd(0x29);
+        lcd_fill_rect(0, 0, g_lcd_w, g_lcd_h, COL_BG);
+        lcd_draw_centered(160, 114, "STEALTH MODE", RGB565(36, 48, 60), COL_BG, 2);
+        lcd_draw_centered(160, 144, "BLE + WIFI + LOG ACTIVE", RGB565(24, 34, 44), COL_BG, 1);
+        lcd_draw_centered(160, 214, "PRESS ANY BUTTON TO WAKE", RGB565(32, 44, 56), COL_BG, 1);
+        lcd_pin_out(GPIOC_L, 7, 0);
+    }
 }
 
 void lcd_init_display(void) {

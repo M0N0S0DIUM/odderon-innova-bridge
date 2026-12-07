@@ -1662,13 +1662,12 @@ int main(void) {
             }
         }
 
-        /* Handle all 9 front-panel buttons with true 35ms stability filter + 180ms cooldown
-         * (eliminates rubber-dome contact bounce on both press AND release) */
+        /* Handle all 9 front-panel buttons: 18ms stability filter + 220ms re-press cooldown */
         uint16_t raw_btn = read_buttons_mask();
         if (raw_btn != raw_btn_prev) {
             raw_btn_prev = raw_btn;
             btn_stable_ms = g_ms;
-        } else if ((g_ms - btn_stable_ms) >= 35U) {
+        } else if ((g_ms - btn_stable_ms) >= 18U) {
             debounced_btn = raw_btn;
         }
 
@@ -1677,7 +1676,11 @@ int main(void) {
         uint16_t nav_hold = (uint16_t)(btn & ((1U << 3) | (1U << 5)));
         uint16_t trigger = 0;
 
-        if (pressed && (g_ms - btn_lockout_ms) >= 180U) {
+        if (g_stealth && raw_btn != 0 && (g_ms - btn_lockout_ms) >= 250U) {
+            /* Wake immediately from Stealth Mode on any button touch */
+            trigger = raw_btn;
+            btn_lockout_ms = g_ms;
+        } else if (pressed && (g_ms - btn_lockout_ms) >= 220U) {
             trigger = pressed;
             btn_lockout_ms = g_ms;
             hold_next_ms = g_ms + 450U;
