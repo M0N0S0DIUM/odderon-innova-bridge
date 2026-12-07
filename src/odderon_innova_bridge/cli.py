@@ -20,7 +20,14 @@ from .ble_transport import (
 from .capture import PacketLogger, decode_captured_event, iter_btsnoop_att_events, load_capture_jsonl
 from .hid_protocol import decode_hid_report_descriptor
 from .mqtt_pub import publish_json
-from .slcan_bridge import poll_obd_mode01, query_can_status, sniff_can_listen_only
+from .slcan_bridge import (
+    discover_obd_pids,
+    poll_obd_mode01,
+    query_can_status,
+    set_5310_view,
+    sniff_can_listen_only,
+    stream_obd_mode01,
+)
 from .usb_transport import discover_usb_devices, read_usb_system_info
 
 
@@ -96,6 +103,25 @@ def build_parser() -> argparse.ArgumentParser:
     co.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
     co.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit Honda 0x18DB33F1")
     co.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cst = sub.add_parser("can-stream", help="Continuously stream read-only Mode 01 telemetry (JSONL / MQTT)")
+    cst.add_argument("--pids", default="0D,5B,0C,2F,05,42,11", help="Comma-separated hex Mode 01 PIDs")
+    cst.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    cst.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    cst.add_argument("--interval", type=float, default=0.5, help="Seconds between poll cycles (default: 0.5)")
+    cst.add_argument("--duration", type=float, help="Optional total run duration in seconds")
+    cst.add_argument("--count", type=int, help="Optional fixed number of samples to capture")
+    cst.add_argument("--jsonl", help="Optional path to append JSONL telemetry snapshots")
+    cst.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cdp = sub.add_parser("can-discover-pids", help="Discover all supported Mode 01 PIDs across responding ECUs")
+    cdp.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    cdp.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    cdp.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cv = sub.add_parser("can-view", help="Switch the 5310 TFT LCD view (cluster / monitor / toggle)")
+    cv.add_argument("view", choices=["cluster", "monitor", "toggle"])
+    cv.add_argument("--port", help="Explicit /dev/ttyACMx path")
     return p
 
 
@@ -209,6 +235,38 @@ def main(argv: list[str] | None = None) -> int:
             args.mqtt_broker,
             args.mqtt_topic,
         )
+        return 0
+
+    if args.cmd == "can-stream":
+        pids = [int(p.strip(), 16) for p in args.pids.split(",") if p.strip()]
+        stream_obd_mode01(
+            pids=pids,
+            bitrate=args.bitrate,
+            extended_29bit=not args.std11,
+            interval_s=args.interval,
+            duration_s=args.duration,
+            count=args.count,
+            jsonl_path=args.jsonl,
+            mqtt_broker=args.mqtt_broker,
+            mqtt_topic=args.mqtt_topic,
+            port=args.port,
+        )
+        return 0
+
+    if args.cmd == "can-discover-pids":
+        _emit(
+            discover_obd_pids(
+                bitrate=args.bitrate,
+                extended_29bit=not args.std11,
+                port=args.port,
+            ),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-view":
+        _emit(set_5310_view(args.view, port=args.port))
         return 0
 
     return 1

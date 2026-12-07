@@ -12,10 +12,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .mqtt_pub import publish_json
 from .vci_protocol import decode_mode01_value
 
 ODDERON_5310_VID = "1209"
 ODDERON_5310_PID = "0d53"
+PRIMARY_ECU_IDS = ("0x18daf110", "0x7e8")
+DEFAULT_STREAM_PIDS = (0x0D, 0x5B, 0x0C, 0x2F, 0x05, 0x42, 0x11)
 
 
 @dataclass(frozen=True)
@@ -198,14 +201,50 @@ def sniff_can_listen_only(
         }
 
 
+def parse_supported_pid_bitmap(base_pid: int, raw: bytes) -> list[int]:
+    """Decode a 4-byte SAE J1979 Mode 01 supported-PID bitmap (0x00, 0x20, 0x40, ...)."""
+    if len(raw) < 4:
+        return []
+    mask = int.from_bytes(raw[:4], "big")
+    supported: list[int] = []
+    for bit in range(32):
+        if mask & (1 << (31 - bit)):
+            supported.append((base_pid & 0xFF) + bit + 1)
+    return supported
+
+
+def summarize_obd_snapshot(readings: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """Select the primary ECU value per signal and add US/metric convenience fields."""
+    summary: dict[str, Any] = {}
+    for entries in readings.values():
+        if not entries:
+            continue
+        chosen = next((e for e in entries if e.get("ecu_id") in PRIMARY_ECU_IDS), entries[0])
+        sig = chosen.get("signal")
+        val = chosen.get("value")
+        if not sig or val is None:
+            continue
+        summary[sig] = val
+        if sig == "speed":
+            summary["speed_mph"] = round(float(val) * 0.621371, 2)
+        elif sig == "coolant_temp":
+            summary["coolant_temp_f"] = round(float(val) * 9.0 / 5.0 + 32.0, 1)
+        elif sig == "ambient_temp":
+            summary["ambient_temp_f"] = round(float(val) * 9.0 / 5.0 + 32.0, 1)
+        elif sig == "intake_temp":
+            summary["intake_temp_f"] = round(float(val) * 9.0 / 5.0 + 32.0, 1)
+    return summary
+
+
 def poll_obd_mode01(
     pids: list[int],
     bitrate: int = 500000,
     extended_29bit: bool = True,
     port: str | None = None,
+    per_pid_timeout_s: float = 0.20,
 ) -> dict[str, Any]:
     """Poll strictly read-only SAE J1979 Mode 01 PIDs over CAN1."""
-    results: dict[str, Any] = {}
+    results: dict[str, list[dict[str, Any]]] = {}
     with OdderonSlcanClient(port) as c:
         c.send_cmd("C")
         c.send_cmd("S5" if bitrate == 250000 else "S6")
@@ -215,7 +254,7 @@ def poll_obd_mode01(
             req = encode_mode01_slcan_request(pid, extended_29bit=extended_29bit)
             c._drain()
             os.write(c.fd, (req + "\r").encode("ascii"))
-            lines = c.read_lines(0.25)
+            lines = c.read_lines(per_pid_timeout_s)
             replies = []
             for line in lines:
                 fr = parse_slcan_frame(line)
@@ -229,5 +268,137 @@ def poll_obd_mode01(
             "mode": "obd_readonly",
             "bitrate": bitrate,
             "extended_29bit": extended_29bit,
+            "summary": summarize_obd_snapshot(results),
             "readings": results,
         }
+
+
+def discover_obd_pids(
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Discover all supported Mode 01 PIDs (0x00..0xE0) across responding ECUs (strictly read-only)."""
+    by_ecu: dict[str, set[int]] = {}
+    with OdderonSlcanClient(port) as c:
+        c.send_cmd("C")
+        c.send_cmd("S5" if bitrate == 250000 else "S6")
+        if "\x07" in c.send_cmd("O"):
+            raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+        for base in (0x00, 0x20, 0x40, 0x60, 0x80, 0xA0, 0xC0):
+            req = encode_mode01_slcan_request(base, extended_29bit=extended_29bit)
+            c._drain()
+            os.write(c.fd, (req + "\r").encode("ascii"))
+            lines = c.read_lines(0.25)
+            next_supported = False
+            for line in lines:
+                fr = parse_slcan_frame(line)
+                if fr is None:
+                    continue
+                dec = parse_mode01_can_reply(fr, expected_pid=base)
+                if dec is None:
+                    continue
+                ecu = dec["ecu_id"]
+                raw = bytes.fromhex(dec["raw_hex"])
+                pids = parse_supported_pid_bitmap(base, raw)
+                by_ecu.setdefault(ecu, set()).update(pids)
+                if (base + 0x20) in pids:
+                    next_supported = True
+            if not next_supported:
+                break
+    ecus_out = {ecu: [f"0x{p:02x}" for p in sorted(pset)] for ecu, pset in sorted(by_ecu.items())}
+    all_pids = sorted({p for pset in by_ecu.values() for p in pset})
+    return {
+        "port": c.port,
+        "mode": "obd_readonly",
+        "bitrate": bitrate,
+        "extended_29bit": extended_29bit,
+        "ecu_count": len(ecus_out),
+        "supported_union": [f"0x{p:02x}" for p in all_pids],
+        "by_ecu": ecus_out,
+    }
+
+
+def stream_obd_mode01(
+    pids: list[int] | None = None,
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    interval_s: float = 0.5,
+    duration_s: float | None = None,
+    count: int | None = None,
+    jsonl_path: str | None = None,
+    mqtt_broker: str | None = None,
+    mqtt_topic: str = "odderon/innova/5310/live",
+    port: str | None = None,
+) -> list[dict[str, Any]]:
+    """Continuously stream strictly read-only Mode 01 telemetry snapshots to stdout/JSONL/MQTT."""
+    poll_pids = pids if pids else list(DEFAULT_STREAM_PIDS)
+    snapshots: list[dict[str, Any]] = []
+    out_file = None
+    if jsonl_path:
+        p = Path(jsonl_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        out_file = p.open("a", encoding="utf-8")
+
+    try:
+        with OdderonSlcanClient(port) as c:
+            c.send_cmd("C")
+            c.send_cmd("S5" if bitrate == 250000 else "S6")
+            if "\x07" in c.send_cmd("O"):
+                raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
+            t_start = time.monotonic()
+            sample_idx = 0
+            while True:
+                if count is not None and sample_idx >= count:
+                    break
+                if duration_s is not None and (time.monotonic() - t_start) >= duration_s:
+                    break
+                t_loop = time.monotonic()
+                readings: dict[str, list[dict[str, Any]]] = {}
+                for pid in poll_pids:
+                    req = encode_mode01_slcan_request(pid, extended_29bit=extended_29bit)
+                    c._drain()
+                    os.write(c.fd, (req + "\r").encode("ascii"))
+                    lines = c.read_lines(0.08)
+                    replies = []
+                    for line in lines:
+                        fr = parse_slcan_frame(line)
+                        if fr is not None:
+                            dec = parse_mode01_can_reply(fr, expected_pid=pid)
+                            if dec is not None:
+                                replies.append(dec)
+                    readings[f"0x{pid:02x}"] = replies
+
+                snap = {
+                    "t": round(time.time(), 3),
+                    "sample": sample_idx,
+                    "source": "odderon-5310",
+                    "summary": summarize_obd_snapshot(readings),
+                }
+                snapshots.append(snap)
+                line_json = json.dumps(snap)
+                print(line_json, flush=True)
+                if out_file is not None:
+                    out_file.write(line_json + "\n")
+                    out_file.flush()
+                if mqtt_broker:
+                    publish_json(mqtt_broker, mqtt_topic, snap)
+
+                sample_idx += 1
+                rem = interval_s - (time.monotonic() - t_loop)
+                if rem > 0:
+                    time.sleep(rem)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if out_file is not None:
+            out_file.close()
+    return snapshots
+
+
+def set_5310_view(view: str, port: str | None = None) -> dict[str, Any]:
+    """Switch the 5310's TFT LCD between 'cluster', 'monitor', or 'toggle'."""
+    code = {"cluster": "W0", "monitor": "W1", "toggle": "W2"}[view]
+    with OdderonSlcanClient(port) as c:
+        resp = c.send_cmd(code)
+        return {"port": c.port, "requested": view, "response": resp}

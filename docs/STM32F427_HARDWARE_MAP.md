@@ -50,5 +50,13 @@ All findings below were captured directly from physical hardware (PCB silkscreen
     - **`CAN1_BTR = 0x00380005`** → **`500,000 bps`** (`BRP=6, TS1=9, TS2=4, SJW=1` @ `42 MHz` APB1)
     - Live Accord 29-bit OBD-II frames verified in hardware mailboxes with zero errors (`ESR = 0x00000000`, `TEC=0, REC=0`): `TX0 0x18DA10F1 3000000000000000`, `RX0 0x18DAF110 2600000684053f00`.
   - **Only 9 GPIO outputs exist on the entire MCU in OBD-II mode:** `PC6=0, PD3=1, PE3=1, PF13=0, PF14=1, PG2=1, PG3=1, PG12=0, PG13=1`.
-- **External NAND (`U5`, Micron `29F2G08ABAEA` 256 MB) & LCD:** FSMC/FMC `AF12` on `PD0/1/4/5/7/11/12/14/15`, `PE7–10`, `PF0`, `PG10`.
-- **Other AF pins configured at boot:** `USART1` (`PA9/PA10` AF7), `UART4` (`PA0/PA1` AF8), `PC7` (AF2 TIM3_CH2), `PF7` (AF3 TIM11_CH1).
+- **External NAND (`U5`, Micron `29F2G08ABAEA` 256 MB) & 320×240 Color TFT LCD:**
+  - Shared 8-bit 8080 parallel bus on `FMC` (`AF12`): `D0..D7` = `PD14, PD15, PD0, PD1, PE7, PE8, PE9, PE10`; `NOE (/RD)` = `PD4`; `NWE (/WR)` = `PD5`.
+  - NAND `U5` uses `PD7` (`FMC_NCE2`, kept HIGH when using LCD) + `PD11`/`PD12` (`CLE`/`ALE`).
+  - **TFT LCD** uses **`PG10` (`FMC_NE3`, Bank 1 Subbank 3 @ `0x68000000`)** and **`PF0` (`FMC_A0` = `RS` / `D/C`: Command `0x68000000`, Data `0x68000001`)**.
+  - Verified live controller identity: MIPI-DCS 320×240 RGB565 (`RDID1=0xE3`, `RDDPM=0x9C` when ON, `RDDCOLMOD=0x05`, **`MADCTL=0xA0`** = upright landscape RGB left-to-right).
+  - **LCD Backlight:** `PC7` (`TIM3_CH2` / GPIO HIGH).
+- **Front-Panel Buttons & Buzzer:**
+  - Front buttons: `PF1..PF6` (`IN` with internal pull-up, active-low; holding any button at USB plug-in forces Sector-0 USB-C bootloader; short press in app toggles Cluster ↔ Monitor view).
+  - Piezo Buzzer: `PF7` (`TIM11_CH1` / GPIO square wave).
+- **Other AF pins configured at boot:** `USART1` (`PA9/PA10` AF7), `UART4` (`PA0/PA1` AF8).

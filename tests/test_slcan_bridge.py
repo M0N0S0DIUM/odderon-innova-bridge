@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from odderon_innova_bridge.slcan_bridge import (
     encode_mode01_slcan_request,
     parse_mode01_can_reply,
     parse_slcan_frame,
+    parse_supported_pid_bitmap,
+    summarize_obd_snapshot,
 )
 
 
@@ -29,3 +34,34 @@ def test_encode_and_decode_honda_29bit_mode01() -> None:
     assert dec["signal"] == "rpm"
     assert dec["value"] == 1726.0
     assert dec["ecu_id"] == "0x18daf110"
+
+
+def test_parse_supported_pid_bitmap_from_real_accord_pcm() -> None:
+    # Real 2024 Honda Accord PCM (0x18DAF110) Mode 01 PID 0x00 bitmap: b63ca813
+    pcm_pids = parse_supported_pid_bitmap(0x00, bytes.fromhex("b63ca813"))
+    assert 0x0C in pcm_pids  # RPM
+    assert 0x0D in pcm_pids  # Vehicle speed
+    assert 0x11 in pcm_pids  # Throttle position
+    assert 0x20 in pcm_pids  # Next PID block supported
+
+    # Real 2024 Honda Accord hybrid ECU (0x18DAF101) bitmap: 98188013 (reports coolant temp 0x05)
+    ecu01_pids = parse_supported_pid_bitmap(0x00, bytes.fromhex("98188013"))
+    assert 0x05 in ecu01_pids
+    assert 0x0C in ecu01_pids
+    assert 0x20 in ecu01_pids
+
+
+def test_summarize_obd_snapshot_from_real_accord_capture() -> None:
+    capture = Path(__file__).resolve().parents[1] / "evidence" / "accord_live_can_obd.json"
+    data = json.loads(capture.read_text(encoding="utf-8"))
+    summary = summarize_obd_snapshot(data["readings"])
+    # Primary PCM (0x18daf110) must be selected for multi-ECU PIDs like 0x42
+    assert summary["rpm"] == 0.0
+    assert summary["speed"] == 0.0
+    assert summary["speed_mph"] == 0.0
+    assert summary["coolant_temp"] == 28.0
+    assert summary["coolant_temp_f"] == 82.4
+    assert summary["hv_battery_soc"] == 20.78
+    assert summary["fuel_level"] == 47.45
+    assert summary["module_voltage"] == 14.517
+    assert summary["throttle"] == 17.65

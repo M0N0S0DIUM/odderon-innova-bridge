@@ -103,6 +103,15 @@ static int      g_last_rx_ext = 0;
 static uint8_t  g_last_rx_data[8];
 static uint8_t  g_last_rx_dlc = 0;
 
+static obd_live_t g_obd;
+static int        g_ui_view = 0;       /* 0 = Odderon Hybrid Cluster, 1 = CAN Monitor */
+static int        g_auto_obd = 0;      /* 1 = standalone read-only Mode 01 polling active */
+static int        g_host_control = 0;  /* 1 = USB host took SLCAN control */
+static int        g_auto_ext29 = 1;    /* 1 = 29-bit 0x18DB33F1 (Honda), 0 = 11-bit 0x7DF */
+static uint8_t    g_auto_pid_idx = 0;
+static uint32_t   g_auto_last_ms = 0;
+static uint32_t   g_auto_rx_at_sweep = 0;
+
 static void gpio_set_mode(GPIO_TypeDef *g, uint32_t pin, uint32_t mode) {
     g->MODER = (g->MODER & ~(3UL << (pin * 2U))) | (mode << (pin * 2U));
 }
@@ -119,6 +128,16 @@ static void gpio_out(GPIO_TypeDef *g, uint32_t pin, int val) {
 static void delay_us(volatile uint32_t us) {
     us *= 42U;
     while (us--) __asm__ volatile("nop");
+}
+
+static void buzzer_click(void) {
+    /* Subtle 8ms tactile click on PF7 (~2.5 kHz) */
+    gpio_set_mode(GPIOF, 7, 1);
+    for (int i = 0; i < 20; i++) {
+        GPIOF->BSRR = (1UL << 7);        delay_us(200);
+        GPIOF->BSRR = (1UL << (7 + 16)); delay_us(200);
+    }
+    gpio_set_mode(GPIOF, 7, 0);
 }
 
 /* ---- Clocks: 8 MHz HSE -> 168 MHz SYSCLK, 48 MHz USB, 42 MHz APB1, 84 MHz APB2 ---- */
@@ -205,8 +224,9 @@ static void can1_close(void) {
 }
 
 static int can1_open(int mode, uint32_t bitrate) {
-    /* mode: 1=Listen-Only (SILM=1), 2=Read-Only OBD-II (normal), 3=Internal Loopback self-test */
-    u6_init_hscan();
+    /* mode: 1=Listen-Only (SILM=1), 2=Read-Only OBD-II (normal),
+     *       3=Internal Loopback self-test (SILM|LBKM), 4=Standalone Auto-OBD (NART=1) */
+    if (mode != 3) u6_init_hscan();
 
     /* Enter initialization mode */
     CAN1_MCR &= ~(1UL << 1); /* Exit SLEEP */
@@ -215,8 +235,10 @@ static int can1_open(int mode, uint32_t bitrate) {
     while (!(CAN1_MSR & (1UL << 0)) && t--) {}
     if (!(CAN1_MSR & (1UL << 0))) return 0;
 
-    /* ABOM=1 (bit 6), TXFP=1 (bit 2) */
-    CAN1_MCR = (1UL << 6) | (1UL << 2) | (1UL << 0);
+    /* ABOM=1 (bit 6), TXFP=1 (bit 2), NART=1 (bit 4) for mode 4 standalone auto-OBD */
+    uint32_t mcr = (1UL << 6) | (1UL << 2) | (1UL << 0);
+    if (mode == 4) mcr |= (1UL << 4);
+    CAN1_MCR = mcr;
 
     /* 42 MHz APB1: tq=14 (1+9+4), BRP=6 -> 500k (0x00380005), BRP=12 -> 250k (0x0038000B) */
     uint32_t btr = (bitrate == 250000U) ? 0x0038000BUL : 0x00380005UL;
@@ -241,7 +263,7 @@ static int can1_open(int mode, uint32_t bitrate) {
     while ((CAN1_MSR & (1UL << 0)) && t--) {}
     if (CAN1_MSR & (1UL << 0)) return 0;
 
-    g_can_open = (mode == 3) ? 0 : mode;
+    g_can_open = (mode == 3) ? 0 : (mode == 4 ? 2 : mode);
     return 1;
 }
 
@@ -300,9 +322,11 @@ static int hex_nibble(char c) {
 static void emit_status_json(void) {
     g_u6_status = u6_read_reg(0x0B);
     for (uint8_t r = 0; r < 8; r++) g_u6_regs[r] = u6_read_reg(r);
-    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.4\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
-    usb_cdc_puts(g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly"));
-    usb_cdc_puts("\",\"bitrate\":");
+    usb_cdc_puts("{\"fw\":\"odderon-5310-can-0.5\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
+    usb_cdc_puts(g_auto_obd ? "auto_obd" : (g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly")));
+    usb_cdc_puts("\",\"view\":");
+    usb_cdc_puts(g_ui_view == 0 ? "\"cluster\"" : "\"monitor\"");
+    usb_cdc_puts(",\"bitrate\":");
     usb_cdc_puts(g_can_bitrate == 250000U ? "250000" : "500000");
     usb_cdc_puts(",\"can1_btr\":\"0x"); put_hex(CAN1_BTR, 8);
     usb_cdc_puts("\",\"can1_esr\":\"0x"); put_hex(CAN1_ESR, 8);
@@ -345,6 +369,9 @@ static void run_loopback_selftest(void) {
     int prev = g_can_open;
     uint8_t tx[8] = {0x02, 0x01, 0x0C, 0xAA, 0x55, 0x12, 0x34, 0x56};
     int ok = 0;
+    /* Clean bxCAN reset so internal SILM|LBKM works even on USB-only power (no 12V) */
+    CAN1_MCR |= (1UL << 15);
+    delay_us(50);
     if (can1_open(3, g_can_bitrate)) {
         if (can1_tx_raw(0x18DB33F1UL, 1, 8, tx)) {
             uint32_t t = 100000;
@@ -365,6 +392,14 @@ static void run_loopback_selftest(void) {
     usb_cdc_puts(ok ? "{\"loopback_selftest\":\"PASS\"}\r\n" : "{\"loopback_selftest\":\"FAIL\"}\r\n");
 }
 
+static void stop_auto_obd_for_host(void) {
+    g_host_control = 1;
+    if (g_auto_obd) {
+        g_auto_obd = 0;
+        can1_close();
+    }
+}
+
 static void handle_slcan_line(const char *s, int len) {
     if (len <= 0) return;
     char c = s[0];
@@ -375,14 +410,18 @@ static void handle_slcan_line(const char *s, int len) {
     } else if (c == 'F') {
         usb_cdc_puts("F00\r");
     } else if (c == 'S' && len >= 2) {
+        stop_auto_obd_for_host();
         if (s[1] == '5') { g_can_bitrate = 250000U; usb_cdc_puts("\r"); }
         else if (s[1] == '6') { g_can_bitrate = 500000U; usb_cdc_puts("\r"); }
         else usb_cdc_puts("\x07");
     } else if (c == 'L') {
+        stop_auto_obd_for_host();
         usb_cdc_puts(can1_open(1, g_can_bitrate) ? "\r" : "\x07");
     } else if (c == 'O') {
+        stop_auto_obd_for_host();
         usb_cdc_puts(can1_open(2, g_can_bitrate) ? "\r" : "\x07");
     } else if (c == 'C') {
+        stop_auto_obd_for_host();
         can1_close();
         usb_cdc_puts("\r");
     } else if (c == 't' || c == 'T') {
@@ -429,13 +468,22 @@ static void handle_slcan_line(const char *s, int len) {
         int inv = (s[3] == '1') ? 1 : 0;
         if (m1 >= 0 && m0 >= 0) {
             lcd_set_madctl((uint8_t)((m1 << 4) | m0), inv);
-            lcd_draw_dashboard(g_can_open, g_can_bitrate, g_rx_frames, g_tx_frames,
-                               g_tx_blocked, CAN1_ESR, (uint8_t)(g_u6_status & 0xFFU),
-                               usb_cdc_is_configured());
+            lcd_draw_view(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
+                          g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
+                          (uint8_t)(g_u6_status & 0xFFU), usb_cdc_is_configured(), &g_obd);
             usb_cdc_puts("LCD_OK\r\n");
         } else {
             usb_cdc_puts("\x07");
         }
+    } else if (c == 'W' && len >= 2) {
+        /* Switch TFT UI view: W0 = Cluster, W1 = Monitor, W2 = Toggle */
+        if (s[1] == '0') g_ui_view = 0;
+        else if (s[1] == '1') g_ui_view = 1;
+        else g_ui_view ^= 1;
+        lcd_draw_view(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
+                      g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
+                      (uint8_t)(g_u6_status & 0xFFU), usb_cdc_is_configured(), &g_obd);
+        usb_cdc_puts(g_ui_view == 0 ? "VIEW_CLUSTER\r\n" : "VIEW_MONITOR\r\n");
     } else if (c == '~' && len >= 5 && s[1] == 'B' && s[2] == 'O' && s[3] == 'O' && s[4] == 'T') {
         usb_cdc_puts("ENTERING_BOOTLOADER\r\n");
         usb_cdc_flush();
@@ -447,6 +495,83 @@ static void handle_slcan_line(const char *s, int len) {
         while (1) {}
     } else {
         usb_cdc_puts("\x07");
+    }
+}
+
+static void snoop_obd_mode01(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
+    int is_reply = (!ext && id >= 0x7E8UL && id <= 0x7EFUL) ||
+                   (ext && (id & 0xFFFF0000UL) == 0x18DA0000UL);
+    if (!is_reply || dlc < 4 || d[0] < 3 || d[0] > 7 || d[1] != 0x41) return;
+    int is_primary = (!ext && id == 0x7E8UL) || (ext && id == 0x18DAF110UL);
+    uint8_t pid = d[2];
+    g_obd.last_obd_ms = g_ms;
+    if (pid == 0x0D) {
+        g_obd.speed_kph = d[3];
+        g_obd.has_speed = 1;
+    } else if (pid == 0x0C && dlc >= 5) {
+        g_obd.rpm = (uint16_t)((((uint16_t)d[3] << 8) | d[4]) >> 2);
+        g_obd.has_rpm = 1;
+    } else if (pid == 0x5B) {
+        g_obd.soc_raw = d[3];
+        g_obd.has_soc = 1;
+    } else if (pid == 0x2F) {
+        g_obd.fuel_raw = d[3];
+        g_obd.has_fuel = 1;
+    } else if (pid == 0x05) {
+        g_obd.coolant_c = (int16_t)d[3] - 40;
+        g_obd.has_coolant = 1;
+    } else if (pid == 0x42 && dlc >= 5) {
+        if (is_primary || !g_obd.has_vbus) {
+            g_obd.vbus_mv = (uint16_t)(((uint16_t)d[3] << 8) | d[4]);
+            g_obd.has_vbus = 1;
+        }
+    } else if (pid == 0x11) {
+        g_obd.throttle_raw = d[3];
+        g_obd.has_throttle = 1;
+    }
+}
+
+static void poll_standalone_obd(void) {
+    /* Only run standalone read-only Mode 01 gauge polling when NO USB host is connected. */
+    if (usb_cdc_is_configured() || g_host_control) {
+        if (g_auto_obd) {
+            g_auto_obd = 0;
+            can1_close();
+        }
+        return;
+    }
+
+    if (!g_auto_obd) {
+        /* Wait 1s after boot and require PA11=1 (car 12V powering U6 CAN transceiver) */
+        if (g_ms < 1000U || !((GPIOA->IDR >> 11) & 1U)) return;
+        if (can1_open(4, 500000U)) {
+            g_auto_obd = 1;
+            g_auto_pid_idx = 0;
+            g_auto_last_ms = g_ms;
+            g_auto_rx_at_sweep = g_rx_frames;
+        }
+        return;
+    }
+
+    /* Poll one strictly read-only Mode 01 PID every 110ms (~1.3 Hz full 7-PID refresh) */
+    if ((g_ms - g_auto_last_ms) < 110U) return;
+    g_auto_last_ms = g_ms;
+
+    static const uint8_t AUTO_PIDS[7] = { 0x0D, 0x5B, 0x0C, 0x2F, 0x05, 0x42, 0x11 };
+    uint8_t pid = AUTO_PIDS[g_auto_pid_idx];
+    uint8_t req[8] = { 0x02, 0x01, pid, 0x55, 0x55, 0x55, 0x55, 0x55 };
+    uint32_t req_id = g_auto_ext29 ? 0x18DB33F1UL : 0x7DFUL;
+    if (can1_tx_raw(req_id, g_auto_ext29, 8, req)) {
+        g_tx_frames++;
+    }
+    g_auto_pid_idx++;
+    if (g_auto_pid_idx >= 7U) {
+        g_auto_pid_idx = 0;
+        /* If zero replies arrived during a full sweep, try the other addressing (29b <-> 11b) */
+        if (g_rx_frames == g_auto_rx_at_sweep) {
+            g_auto_ext29 ^= 1;
+        }
+        g_auto_rx_at_sweep = g_rx_frames;
     }
 }
 
@@ -473,8 +598,9 @@ static void poll_can1_rx(void) {
         g_last_rx_ext = ext;
         g_last_rx_dlc = dlc;
         for (uint8_t i = 0; i < 8; i++) g_last_rx_data[i] = d[i];
+        snoop_obd_mode01(id, ext, dlc, d);
 
-        if (!usb_cdc_is_configured() || !g_can_open) continue;
+        if (!usb_cdc_is_configured() || !g_can_open || g_auto_obd) continue;
         usb_cdc_puts(ext ? "T" : "t");
         put_hex(id, ext ? 8 : 3);
         put_hex(dlc, 1);
@@ -519,29 +645,52 @@ int main(void) {
     gpio_set_mode(GPIOA, 12, 2); gpio_set_af(GPIOA, 12, 9); GPIOA->OSPEEDR |= (2UL << 24);
     GPIOA->PUPDR = (GPIOA->PUPDR & ~(0xFUL << 22)) | (0x5UL << 22);
 
+    /* Front-panel buttons PF1..PF6 as IN with internal pull-up (active-low) */
+    for (uint32_t p = 1; p <= 6; p++) {
+        gpio_set_mode(GPIOF, p, 0);
+        GPIOF->PUPDR = (GPIOF->PUPDR & ~(3UL << (p * 2U))) | (1UL << (p * 2U));
+    }
+
     /* Wake U6 into HS-CAN (OBD-II pins 6 & 14), init LCD FMC + Odderon UI, and bring up USB-C CDC */
     u6_init_hscan();
     lcd_hw_init();
     lcd_init_display();
-    lcd_draw_dashboard(g_can_open, g_can_bitrate, g_rx_frames, g_tx_frames,
-                       g_tx_blocked, CAN1_ESR, (uint8_t)(g_u6_status & 0xFFU), 0);
+    lcd_draw_view(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
+                  g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
+                  (uint8_t)(g_u6_status & 0xFFU), 0, &g_obd);
     usb_cdc_init();
 
     char cmd_buf[48];
     int cmd_len = 0;
     uint32_t last_lcd_ms = 0;
+    uint32_t btn_lockout_ms = 0;
+    uint32_t prev_btn_mask = 0x7EU;
 
     while (1) {
         if (SYST_CSR & (1UL << 16)) g_ms++;
         usb_cdc_poll();
         poll_can1_rx();
+        poll_standalone_obd();
+
+        /* Front-panel button short press toggles Cluster <-> Monitor view */
+        uint32_t btn_mask = GPIOF->IDR & 0x7EU;
+        if (btn_mask != 0x7EU && prev_btn_mask == 0x7EU && (g_ms - btn_lockout_ms) >= 250U) {
+            btn_lockout_ms = g_ms;
+            g_ui_view ^= 1;
+            buzzer_click();
+            lcd_draw_view(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
+                          g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
+                          (uint8_t)(g_u6_status & 0xFFU), usb_cdc_is_configured(), &g_obd);
+        }
+        prev_btn_mask = btn_mask;
 
         if ((g_ms - last_lcd_ms) >= 150U) {
             last_lcd_ms = g_ms;
-            lcd_update_live(g_can_open, g_can_bitrate, g_rx_frames, g_tx_frames,
-                            g_tx_blocked, CAN1_ESR, usb_cdc_is_configured(),
+            lcd_update_live(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
+                            g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
+                            usb_cdc_is_configured(),
                             g_last_rx_id, g_last_rx_ext, g_last_rx_data, g_last_rx_dlc,
-                            g_ms);
+                            &g_obd, g_ms);
         }
 
         uint8_t ch;

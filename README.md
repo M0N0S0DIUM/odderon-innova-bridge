@@ -1,66 +1,90 @@
 # odderon-innova-bridge
 
-Isolated, strictly **read-only** USB HID & BLE interoperability bridge and evidence archive for the **Innova 5310 CarScan Inspector** (`VID 0x1720`, `PID 0x03E0`, BLE `CarScan31`).
+Clean-room, strictly **read-only** open-source firmware, USB-C bootloader, live TFT cluster UI, and Linux/MQTT host toolkit that repurposes an **Innova 5310 CarScan Inspector** (`STM32F427ZIT6` + `CARMD 52-1001-L` OBD-II ASIC) into a programmable **Odderon Lab CAN & OBD-II telemetry interface**.
 
-## Executive Verdict: Can the Innova 5310 Replace a Dedicated OBD-II Adapter?
+Verified live on a **2024 Honda Accord Hybrid** (6 responding ECUs over 29-bit 500 kbps ISO-15765-4 CAN, `ESR = 0x00000000` zero errors) — both **tethered over USB-C** (`/dev/ttyACM0`, Lawicel SLCAN / `slcand` / MQTT / JSONL) and **standalone in-car** with a live 320×240 Odderon Hybrid Gauge Cluster on the 5310's built-in screen.
 
-**No — neither over USB nor over BLE.** Tested live on physical Innova 5310 hardware (`VID 0x1720`, `PID 0x03E0`, BLE `CarScan31` `8C:CE:4E:BC:D4:86`, FW `V18.04.03`, DB `V18.04.11`) while connected to a **2024 Honda Accord**:
+---
 
-| Capability | Status on Innova 5310 (`0x1720:0x03E0`) | Verified Evidence |
+## Architecture Overview
+
+| Layer | Implementation | Highlights |
 | --- | --- | --- |
-| Live vehicle PID streaming over USB | **Not supported** | USB enters PC-Link/Updater mode (disables BLE) and exposes only HID maintenance commands (`ReadSystemInfo`, `ReadCustomerId`, firmware/DB upload, mass-storage mount). |
-| Raw CAN bus passthrough | **Not supported** | No SocketCAN, CDC-ACM, or raw CAN frame endpoint over USB or BLE. |
-| BLE connection without pairing/PIN | **Confirmed working** | Connects unauthenticated over Linux BlueZ via `org.bluez.Bearer.LE1.Connect()` to `CarScan31` (`8C:CE:4E:BC:D4:86`). |
-| BLE Device Identification (`0xE7`, `0xE5`, `0xE1`, `0x81`) | **Confirmed working** | Live replies: PID `0x03E0`, GUID `bb6cf55e-b8e6-46d5-8b90-71f50a6fca05`, FW `V18.04.03`, DB `V18.04.11`, stored vehicles `"1,,,,,"`. |
-| Programmatic Mode 01 live PID polling / streaming (`0x41`–`0x46`, `0x48`, `0x80`) | **Not supported on Handheld 5310** | `START_VEHICLE_DISCOVERY (0x48)` returns `NACK (ERROR_MSG_NOT_SUPPORTED)`; `GET_SUPPORTED_PIDS (0x41)`, `REGISTER_PIDS (0x42)`, `GET_REGISTERED_PID (0x45)`, `STREAM (0x46)`, and `VCI_WRAPPER (0x80)` are all stub-ACKed (`0xDD ... C1 00`) with zero live telemetry returned. |
-| Handheld (HHT) vehicle report push (`0xCE` -> `0xDA 0xC1`) | **Confirmed working, but report bodies are AES-ECB encrypted** | Sending `RegisterNotificationQFree (0xCE, 0x00000100)` triggers an immediate 14-frame HHT push (`guidAndVin` plaintext + `odb2MonitorAndSupportedPid`, `obd2Dtcs`, `obd2VehicleInfo` encrypted with `enc=1` AES-128-ECB on the MCU for RepairSolutions2 cloud upload). |
-| USB System Info read-only query | **Implemented & verified framing** | `ReadSystemInfo (0x04)` & `ReadCustomerId (0x63)` decoded from official OBD Tool Updater `1.4.0`. |
+| **Unbrickable Sector-0 USB-C Bootloader** | `firmware/stm32f427_usb_bootloader/` (`0x08000000`) | 3.8 KB bare-metal `USB_OTG_HS` (`PB14/PB15`) CDC-ACM (`1209:0D5B`), CRC32 verified OTA flashing in ~0.2s via `tools/usb_boot_flash.py`; holding any front button (`PF1..PF6`) at plug-in forces recovery mode. |
+| **Clean-Room Odderon CAN/OBD-II App (`v0.5`)** | `firmware/stm32f427_odderon_can/` (`0x08004000`) | Lawicel SLCAN CDC-ACM (`1209:0D53`), verified `CARMD 52-1001-L` HS-CAN pin-6/14 SPI1 driver (`r06=0x02, r00=0x93, r01=0x1B`), hardware Listen-Only (`SILM=1`), firmware-enforced read-only Mode `01/03/07/09/0A` TX whitelist, standalone auto-OBD gauge mode when unplugged from USB. |
+| **Built-in 320×240 TFT LCD UI** | `firmware/stm32f427_odderon_can/lcd.c` | 8-bit 8080 parallel over `FMC_NE3` (`PG10`/`PF0`, `MADCTL=0xA0`, RGB565). Press any front button (`PF1..PF6`) or run `innova-bridge can-view` to toggle between **Odderon Hybrid Cluster** (Speed, HV SOC, Engine RPM/EV, Fuel, Coolant, 12V Bus) and **CAN/SLCAN Monitor**. |
+| **Host CLI, SocketCAN & MQTT Bridge** | `src/odderon_innova_bridge/` | `can-status`, `can-obd`, `can-stream` (JSONL + MQTT), `can-discover-pids`, `can-sniff`, `can-view`, plus native Linux `slcand` SocketCAN support. |
 
-### Practical Path Forward for Odderon Lab Telemetry
-Because the Innova 5310 (`CarScan31`, `type: "Handheld"`) locks live OBD-II/CAN behind on-tool UI and encrypts pushed HHT diagnostic reports for Innova's cloud, the lowest-cost ways to get real-time Mode 01 PIDs and raw CAN into **Odderon Vehicle / Odderon Drive Recorder / Olsa / MQTT** are:
-1. **~$5–$10 CAN transceiver breakout** (`SN65HVD230` or `TJA1051T/3`, 3.3V) wired to an existing board you already own (**STM32 Nucleo-G491RE** FDCAN or **ESP32-C5** TWAI) — gives both Mode 01 PIDs and full passive raw CAN.
-2. **~$15–$25 genuine ELM327 / STN1110 / OBDLink BLE or USB adapter** — plug-and-play standard AT/OBD-II Mode 01 streaming with zero firmware risk to the 5310.
+---
+
+## Live 2024 Honda Accord Proof (`evidence/accord_live_can_obd.json`)
+
+Captured live over USB-C from the 2024 Honda Accord Hybrid with `ESR = 0x00000000` (zero errors across 6 responding ECUs: `0x18DAF110`, `0x18DAF101`, `0x18DAF102`, `0x18DAF106`, `0x18DAF107`, `0x18DAF1EF`):
+
+| Signal | Mode 01 PID | Live Reading |
+| --- | --- | --- |
+| **HV Battery SOC** | `0x5B` | `20.78%` |
+| **12V Bus Voltage** | `0x42` | `14.517 V` (DC-DC active) |
+| **Fuel Level** | `0x2F` | `47.45%` |
+| **Coolant Temp** | `0x05` | `28.0 °C` (`82.4 °F`) |
+| **Engine RPM** | `0x0C` | `0 rpm` (EV mode) |
+| **Vehicle Speed** | `0x0D` | `0 km/h` (`0 mph`) |
+| **Throttle Position** | `0x11` | `17.65%` |
+
+---
 
 ## Quickstart
 
+### 1. Host CLI (OBD-II, Streaming, MQTT, SocketCAN)
 ```bash
 cd ~/Projects/odderon-innova-bridge
 .venv/bin/pip install -e .
 
-# 1. Discover attached 5310 over USB sysfs (no root needed) and BLE
-.venv/bin/innova-bridge discover
+# Check 5310 firmware, U6 ASIC registers, PHY echo & CAN1 loopback
+.venv/bin/innova-bridge can-status
 
-# 2. Decode the captured 85-byte USB HID report descriptor offline
-.venv/bin/innova-bridge decode-hid evidence/hid_report_descriptor_85b.hex
+# One-shot read-only Mode 01 snapshot (29-bit Honda default; pass --std11 for 11-bit)
+.venv/bin/innova-bridge can-obd --pids 00,0C,0D,05,5B,42,2F,11
 
-# 3. Install optional udev rule for non-root /dev/hidraw access, then read FW/BL/DB/GUID
-sudo cp udev/99-innova-5310.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger
-.venv/bin/innova-bridge usb-info --log-packets captures/usb-info.jsonl
+# Discover all supported Mode 01 PIDs across every responding ECU
+.venv/bin/innova-bridge can-discover-pids
 
-# 4. BLE GATT dump, device ID probe, and HHT report pull (unplug USB first so CarScan31 advertises!)
-.venv/bin/innova-bridge ble-gatt 8C:CE:4E:BC:D4:86
-.venv/bin/innova-bridge ble-probe 8C:CE:4E:BC:D4:86 --log-packets captures/probe.jsonl
-.venv/bin/innova-bridge ble-hht-pull 8C:CE:4E:BC:D4:86 --duration 10 --log-packets captures/hht.jsonl
+# Continuous live telemetry stream -> JSONL file and/or Odderon MQTT broker
+.venv/bin/innova-bridge can-stream --interval 0.5 --jsonl captures/drive.jsonl
+.venv/bin/innova-bridge --mqtt-broker 127.0.0.1 --mqtt-topic odderon/innova/5310/live can-stream
 
-# 5. Extract RepairSolutions2 BLE frames from an Android btsnoop_hci.log
-.venv/bin/innova-bridge parse-btsnoop /path/to/btsnoop_hci.log --out-jsonl captures/rs2-sync.jsonl
-.venv/bin/innova-bridge replay captures/rs2-sync.jsonl
+# Passive hardware Listen-Only raw CAN sniff (SILM=1, physically cannot transmit)
+.venv/bin/innova-bridge can-sniff --duration 5
+
+# Switch the 5310 built-in TFT LCD view remotely (or press any button on the 5310)
+.venv/bin/innova-bridge can-view cluster
+.venv/bin/innova-bridge can-view monitor
+
+# Native Linux SocketCAN (read-only Listen-Only mode via slcand)
+sudo slcand -o -c -s6 /dev/ttyACM0 can0 && sudo ip link set up can0 && candump can0
 ```
+
+### 2. Building & Flashing Firmware Over USB-C (~0.2s, Case Closed)
+```bash
+cd ~/Projects/odderon-innova-bridge/firmware/stm32f427_odderon_can
+make flash
+```
+
+---
+
+## Safety Constraints (Enforced in Firmware)
+
+- **Strictly read-only on vehicles:**
+  - `L` opens `CAN1` in **hardware Listen-Only (`CAN_BTR.SILM=1`)** — silicon physically cannot drive dominant bits onto the CAN bus.
+  - `O` opens `CAN1` in **Read-Only OBD-II mode** where firmware strictly whitelists ONLY standard SAE J1979 read-only queries (Modes `0x01`, `0x03`, `0x07`, `0x09`, `0x0A` on `0x7DF`, `0x18DB33F1`, `0x18DA10F1`) and ISO-TP Flow Control (`0x30`).
+  - **DTC clear (`0x04`), UDS writes (`0x2E`/`0x2F`/`0x31`), and arbitrary CAN TX are rejected with `\x07` and counted in `blocked_hex`.**
+
+---
 
 ## Documentation & Preserved Evidence
 
-- [docs/USB_PROTOCOL.md](docs/USB_PROTOCOL.md) — Verified `1720:03E0` descriptors, 85-byte HID report table, read-only `ReadSystemInfo`/`ReadCustomerId` framing.
-- [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md) — Verified `CarScan31` advertisement, BlueZ `Bearer.LE1` dual-mode workaround, `0xFFE0`/`0xFFE4`/`0xFFE9` GATT layout.
-- [docs/RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md) — Clear separation of verified 5310 findings vs. related Innova devices (including USENIX Security '20 *Plug-N-Pwned*).
-- [evidence/usb_1720_03e0_descriptors.txt](evidence/usb_1720_03e0_descriptors.txt) — Raw `lsusb -v` capture from physical Innova 5310.
-- [evidence/hid_report_descriptor_85b.hex](evidence/hid_report_descriptor_85b.hex) — Raw 85-byte sysfs HID report descriptor.
-- [evidence/carscan31_gatt_dump.json](evidence/carscan31_gatt_dump.json) — Live BLE GATT dump captured from physical `CarScan31`.
-- [evidence/5310_ble_probe.jsonl](evidence/5310_ble_probe.jsonl) — Live device ID & VCI probe capture from physical 5310.
-- [evidence/5310_car_hht_test.jsonl](evidence/5310_car_hht_test.jsonl) — Live in-car `0xCE` -> `0xDA 0xC1` HHT vehicle data push capture (14 notification frames).
-- [evidence/5310_car_live_pid_test.jsonl](evidence/5310_car_live_pid_test.jsonl) — Live in-car proof that `0x42`/`0x45`/`0x46` are stub-ACKed on Handheld 5310.
-- [evidence/5310_car_vci80_test.jsonl](evidence/5310_car_vci80_test.jsonl) — Live in-car proof that `VCI_WRAPPER (0x80)` and `DataLogging (0x5A)` are stub-ACKed on Handheld 5310.
-
-## Safety Constraints
-
-- Strictly read-only: no firmware flashing, bootloader jumping, soft resets, mass-storage writes, DTC clearing, or undocumented commands are implemented or sent.
+- [docs/STM32F427_HARDWARE_MAP.md](docs/STM32F427_HARDWARE_MAP.md) — Complete verified PCB `3100RS_3150RS_5310_5410_5034_REVC` hardware map (`STM32F427ZIT6`, `CARMD 52-1001-L` SPI1 pin-mux, `CAN1`, `USB_OTG_HS`, `FMC_NE3` TFT LCD, `ESP32-WROOM-32D`).
+- [evidence/accord_live_can_obd.json](evidence/accord_live_can_obd.json) — Live 2024 Honda Accord 6-ECU OBD-II telemetry captured through Odderon 5310 `v0.4`.
+- [evidence/5310_car_periph_snapshot.json](evidence/5310_car_periph_snapshot.json) — Live stock in-car peripheral register snapshot via SWD.
+- [evidence/5310_u6_spi1_12v_capture.txt](evidence/5310_u6_spi1_12v_capture.txt) — Passive 3-wire SPI1 capture of stock `STM32F427` → `CARMD 52-1001-L` protocol initialization.
+- [docs/USB_PROTOCOL.md](docs/USB_PROTOCOL.md), [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md), [docs/RESEARCH_NOTES.md](docs/RESEARCH_NOTES.md) — Archived stock Innova 5310 USB HID & BLE reverse-engineering proof showing why stock firmware cannot stream live PIDs or raw CAN.
