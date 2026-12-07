@@ -10,9 +10,9 @@ Verified live on a **2024 Honda Accord Hybrid** (6 responding ECUs over 29-bit 5
 
 ## Hardware & Firmware Photos
 
-| Live Custom Firmware (`READ-ONLY`) | `STM32F427ZIT6` (2 MB Flash) | `ESP32-WROOM-32D` + PCB Rev |
+| `v1.0` 2x4 Tools Menu (`READ-ONLY`) | `STM32F427ZIT6` (2 MB Flash) | `ESP32-WROOM-32D` + PCB Rev |
 | :---: | :---: | :---: |
-| ![Odderon 5310 live UI](docs/images/01-odderon-5310-live.jpg) | ![STM32F427ZIT6 macro](docs/images/02-stm32f427-swd.jpg) | ![ESP32-WROOM-32D and PCB silkscreen](docs/images/03-esp32-wroom-32d.jpg) |
+| ![Odderon 5310 v1.0 Tools Menu](docs/images/01-odderon-5310-live.jpg) | ![STM32F427ZIT6 macro](docs/images/02-stm32f427-swd.jpg) | ![ESP32-WROOM-32D and PCB silkscreen](docs/images/03-esp32-wroom-32d.jpg) |
 
 | `CARMD 52-1001-L` OBD ASIC | SPI1 Test Point Map (`TP18-TP21`) | Nucleo-G491RE Bench Bringup |
 | :---: | :---: | :---: |
