@@ -1,0 +1,14 @@
+{"ts_epoch_ms": 1796602732650, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad0100ae", "note": "GET_VEHICLE_DATA"}
+{"ts_epoch_ms": 1796602732739, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd020200c100a2", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796602733341, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad0300b0", "note": "GET_FREEZE_FRAME_DATA"}
+{"ts_epoch_ms": 1796602733414, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd040200c100a4", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796602734016, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad440101f3", "note": "POLL"}
+{"ts_epoch_ms": 1796602734136, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd450200c100e5", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796602734737, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad4500f2", "note": "READ_REGISTERED_PIDS"}
+{"ts_epoch_ms": 1796602734810, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd460200c100e6", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796602735411, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad440100f2", "note": "POLL"}
+{"ts_epoch_ms": 1796602735484, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd450200c100e5", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796602736086, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad61000e", "note": "GET_OEM_SUPPORTED_PIDS"}
+{"ts_epoch_ms": 1796602736159, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd620200c10002", "note": "vci_fragment"}
+{"ts_epoch_ms": 1796602736761, "transport": "ble_gatt", "direction": "tx", "channel": "0000ffe9-0000-1000-8000-00805f9b34fb", "payload_hex": "ad71001e", "note": "GET_OEM_DTC"}
+{"ts_epoch_ms": 1796602736880, "transport": "ble_gatt", "direction": "rx", "channel": "0000ffe4-0000-1000-8000-00805f9b34fb", "payload_hex": "dd720200c10012", "note": "vci_fragment"}
