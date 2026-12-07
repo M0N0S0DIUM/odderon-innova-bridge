@@ -18,10 +18,12 @@ from .ble_transport import (
     stream_ble_live_pids,
 )
 from .capture import PacketLogger, decode_captured_event, iter_btsnoop_att_events, load_capture_jsonl
+from .dtc_lookup import describe_dtc
 from .hid_protocol import decode_hid_report_descriptor
 from .mqtt_pub import publish_json
 from .slcan_bridge import (
     discover_obd_pids,
+    generate_inspection_report,
     manage_5310_blackbox,
     poll_obd_mode01,
     query_can_status,
@@ -29,6 +31,7 @@ from .slcan_bridge import (
     read_freeze_frame,
     read_im_readiness,
     read_obd_dtcs,
+    read_obd_mode06,
     read_obd_vin,
     run_battery_health_test,
     run_live_tui,
@@ -205,6 +208,25 @@ def build_parser() -> argparse.ArgumentParser:
     cbb.add_argument("--export", help="Export all stored black-box records to a JSONL file")
     cbb.add_argument("--clear", action="store_true", help="Erase all Bank-2 black-box sectors")
     cbb.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cm6 = sub.add_parser("can-mode06", help="Read Mode 06 on-board monitoring test results & per-cylinder misfire counts")
+    cm6.add_argument("--mids", help="Comma-separated hex MIDs (default: auto-discover)")
+    cm6.add_argument("--misfires-only", action="store_true", help="Query only misfire MIDs (0xA1..0xAD)")
+    cm6.add_argument("--bitrate", type=int, default=500000, choices=[250000, 500000])
+    cm6.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    cm6.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    crep = sub.add_parser("can-report", help="Run a one-command customer vehicle inspection (VIN, DTCs, Smog, Misfires, Trims, 12V)")
+    crep.add_argument("--out", help="Optional Markdown file path to save the formatted inspection report")
+    crep.add_argument("--bitrate", type=int, default=500000, choices=[125000, 250000, 500000])
+    crep.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
+    crep.add_argument("--mscan", action="store_true", help="Switch U6 mux to MS-CAN (pins 3 & 11)")
+    crep.add_argument("--skip-battery", action="store_true", help="Skip the 5-second 12V battery/charging check")
+    crep.add_argument("--battery-duration", type=float, default=5.0, help="Battery test duration seconds (default: 5)")
+    crep.add_argument("--port", help="Explicit /dev/ttyACMx path")
+
+    cdtc = sub.add_parser("dtc-lookup", help="Offline SAE J2012 & Honda/Acura DTC code description lookup")
+    cdtc.add_argument("codes", nargs="+", help="One or more DTC codes (e.g. P0420 P1456 P0A80 U1280)")
     return p
 
 
@@ -478,6 +500,42 @@ def main(argv: list[str] | None = None) -> int:
             args.mqtt_broker,
             args.mqtt_topic,
         )
+        return 0
+
+    if args.cmd == "can-mode06":
+        mids = [int(x.strip(), 16) for x in args.mids.split(",") if x.strip()] if args.mids else None
+        _emit(
+            read_obd_mode06(
+                mids=mids,
+                misfires_only=args.misfires_only,
+                bitrate=args.bitrate,
+                extended_29bit=not args.std11,
+                port=args.port,
+            ),
+            args.mqtt_broker,
+            args.mqtt_topic,
+        )
+        return 0
+
+    if args.cmd == "can-report":
+        res = generate_inspection_report(
+            bitrate=args.bitrate,
+            extended_29bit=not args.std11,
+            mscan=args.mscan,
+            include_battery=not args.skip_battery,
+            battery_duration_s=args.battery_duration,
+            out_markdown=args.out,
+            port=args.port,
+        )
+        if args.out:
+            print(res["markdown"])
+            print(f"Saved report to {args.out}", file=sys.stderr)
+        else:
+            _emit(res, args.mqtt_broker, args.mqtt_topic)
+        return 0
+
+    if args.cmd == "dtc-lookup":
+        _emit({c.upper(): describe_dtc(c) for c in args.codes})
         return 0
 
     return 1

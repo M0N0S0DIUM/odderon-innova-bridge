@@ -103,7 +103,8 @@ def test_decode_uds19_3byte_dtcs_and_descriptions() -> None:
     assert dtcs[1]["code"] == "U0121-87"
     assert dtcs[1]["pending"] is True and dtcs[1]["confirmed"] is False
     assert "ABS" in dtcs[1]["description"]
-    assert "Manufacturer-Specific" in describe_dtc("P1456")
+    assert "Honda EVAP" in describe_dtc("P1456")
+    assert "Manufacturer-Specific" in describe_dtc("P1999")
 
 
 def test_decode_uds22_did_and_uds_responses() -> None:
@@ -184,3 +185,69 @@ def test_encode_isotp_single_and_multiframe_tx() -> None:
     assert mf[0].startswith("T18DA10F1810142EF190")
     assert mf[1].startswith("T18DA10F1821")
     assert mf[2].startswith("T18DA10F1822")
+
+
+def test_decode_mode06_misfire_and_signed_records() -> None:
+    from odderon_innova_bridge.slcan_bridge import decode_mode06_payload
+
+    # 0x46 + Cyl 1 (MID 0xA2) TID 0x0C (current cycle) UASID 0x24 (counts): val=3, min=0, max=2 -> FAIL
+    #      + Cyl 2 (MID 0xA3) TID 0x0C UASID 0x24: val=0, min=0, max=2 -> PASS
+    payload = bytes(
+        [
+            0x46,
+            0xA2, 0x0C, 0x24, 0x00, 0x03, 0x00, 0x00, 0x00, 0x02,
+            0xA3, 0x0C, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+        ]
+    )
+    recs = decode_mode06_payload(payload)
+    assert len(recs) == 2
+    assert recs[0]["monitor"] == "Misfire Cylinder 1 Data"
+    assert recs[0]["value"] == 3.0
+    assert recs[0]["passed"] is False
+    assert recs[0]["is_misfire_mid"] is True
+    assert recs[1]["monitor"] == "Misfire Cylinder 2 Data"
+    assert recs[1]["value"] == 0.0
+    assert recs[1]["passed"] is True
+
+
+def test_extended_mode01_pids_and_honda_dtc_lookup() -> None:
+    from odderon_innova_bridge.dtc_lookup import describe_dtc
+
+    assert decode_mode01_value(0x08, bytes([128]))["value"] == 0.0
+    assert decode_mode01_value(0x09, bytes([112]))["value"] == -12.5
+    assert decode_mode01_value(0x0B, bytes([101]))["value"] == 101.0
+    assert decode_mode01_value(0x23, bytes([0x01, 0x00]))["value"] == 2560.0
+    lam = decode_mode01_value(0x24, bytes([0x80, 0x00, 0x20, 0x00]))
+    assert lam["signal"] == "o2_b1s1_lambda" and lam["value"] == 1.0 and lam["voltage_v"] == 1.0
+    wb = decode_mode01_value(0x34, bytes([0x80, 0x00, 0x80, 0x00]))
+    assert wb["signal"] == "o2_b1s1_wideband_lambda" and wb["value"] == 1.0 and wb["current_ma"] == 0.0
+    assert decode_mode01_value(0x3C, bytes([0x13, 0x88]))["value"] == 460.0
+
+    assert "VTEC" in describe_dtc("P2646")
+    assert "EVAP" in describe_dtc("P1456")
+    assert "Hybrid" in describe_dtc("P1433")
+    assert "Honda Sensing" in describe_dtc("B2A60")
+    assert "F-CAN" in describe_dtc("U1280")
+
+
+def test_render_inspection_markdown() -> None:
+    from odderon_innova_bridge.slcan_bridge import render_inspection_markdown
+
+    md = render_inspection_markdown(
+        {
+            "timestamp_utc": "2026-12-07T17:00:00Z",
+            "vin": "1HGCY2F80RA000123",
+            "bitrate": 500000,
+            "extended_29bit": True,
+            "all_systems": {"all_dtcs": [{"code": "P1456", "kind": "stored", "ecu_id": "0x18daf110"}]},
+            "readiness": {"mil_on": False, "dtc_count": 1, "smog_ready": True, "monitors": {"Catalyst": "READY"}},
+            "mode06_misfires": {"total_tests": 1, "failed_count": 0, "nonzero_misfire_count": 0, "results": []},
+            "engine_snapshot": {"module_voltage": {"value": 14.4, "unit": "V", "ecu_id": "0x18daf110"}},
+            "battery_health": {"verdict": "HEALTHY", "min_v": 14.3, "avg_v": 14.4, "max_v": 14.5},
+        }
+    )
+    assert "1HGCY2F80RA000123" in md
+    assert "P1456" in md
+    assert "EVAP" in md
+    assert "HEALTHY" in md
+    assert "\u2014" not in md

@@ -101,9 +101,10 @@ class VciErrorCode(IntEnum):
 # Standard SAE J1979 Mode 01 data byte counts for multi-PID stream parsing
 MODE01_PID_SIZES: dict[int, int] = {
     0x00: 4, 0x01: 4, 0x02: 2, 0x04: 1, 0x05: 1, 0x06: 1, 0x07: 1,
-    0x0A: 1, 0x0B: 1, 0x0C: 2, 0x0D: 1, 0x0E: 1, 0x0F: 1, 0x10: 2,
-    0x11: 1, 0x1F: 2, 0x20: 4, 0x21: 2, 0x2F: 1, 0x33: 1, 0x3C: 2,
-    0x40: 4, 0x41: 4, 0x42: 2, 0x43: 2, 0x45: 1, 0x46: 1, 0x4F: 1,
+    0x08: 1, 0x09: 1, 0x0A: 1, 0x0B: 1, 0x0C: 2, 0x0D: 1, 0x0E: 1,
+    0x0F: 1, 0x10: 2, 0x11: 1, 0x1F: 2, 0x20: 4, 0x21: 2, 0x22: 2,
+    0x23: 2, 0x24: 4, 0x2F: 1, 0x33: 1, 0x34: 4, 0x3C: 2, 0x40: 4,
+    0x41: 4, 0x42: 2, 0x43: 2, 0x44: 2, 0x45: 1, 0x46: 1, 0x4F: 1,
     0x50: 1, 0x5B: 1, 0x5C: 1, 0x5E: 2, 0x60: 4, 0x80: 4, 0xA6: 4,
 }
 
@@ -323,6 +324,14 @@ def decode_mode01_value(pid: int, data: bytes) -> dict[str, Any]:
         out.update({"signal": "stft_bank1", "value": round((a - 128) * 100.0 / 128.0, 2), "unit": "%"})
     elif pid == 0x07:
         out.update({"signal": "ltft_bank1", "value": round((a - 128) * 100.0 / 128.0, 2), "unit": "%"})
+    elif pid == 0x08:
+        out.update({"signal": "stft_bank2", "value": round((a - 128) * 100.0 / 128.0, 2), "unit": "%"})
+    elif pid == 0x09:
+        out.update({"signal": "ltft_bank2", "value": round((a - 128) * 100.0 / 128.0, 2), "unit": "%"})
+    elif pid == 0x0A:
+        out.update({"signal": "fuel_pressure", "value": round(a * 3.0, 1), "unit": "kPa"})
+    elif pid == 0x0B:
+        out.update({"signal": "intake_map", "value": float(a), "unit": "kPa"})
     elif pid == 0x0E:
         out.update({"signal": "timing_advance", "value": round(a / 2.0 - 64.0, 1), "unit": "deg"})
     elif pid == 0x0F:
@@ -331,12 +340,28 @@ def decode_mode01_value(pid: int, data: bytes) -> dict[str, Any]:
         out.update({"signal": "maf", "value": round((a * 256 + b) / 100.0, 2), "unit": "g/s"})
     elif pid == 0x11:
         out.update({"signal": "throttle", "value": round(a * 100.0 / 255.0, 2), "unit": "%"})
+    elif pid == 0x22 and b is not None:
+        out.update({"signal": "fuel_rail_pressure_rel", "value": round((a * 256 + b) * 0.079, 1), "unit": "kPa"})
+    elif pid == 0x23 and b is not None:
+        out.update({"signal": "fuel_rail_pressure_gauge", "value": round((a * 256 + b) * 10.0, 1), "unit": "kPa"})
+    elif pid == 0x24 and len(data) >= 4:
+        lam = round(((a * 256 + b) * 2.0) / 65536.0, 4)
+        volts = round(((data[2] * 256 + data[3]) * 8.0) / 65536.0, 3)
+        out.update({"signal": "o2_b1s1_lambda", "value": lam, "unit": "lambda", "voltage_v": volts})
     elif pid == 0x2F:
         out.update({"signal": "fuel_level", "value": round(a * 100.0 / 255.0, 2), "unit": "%"})
     elif pid == 0x33:
         out.update({"signal": "baro_pressure", "value": float(a), "unit": "kPa"})
+    elif pid == 0x34 and len(data) >= 4:
+        lam = round(((a * 256 + b) * 2.0) / 65536.0, 4)
+        curr_ma = round((data[2] * 256 + data[3]) / 256.0 - 128.0, 3)
+        out.update({"signal": "o2_b1s1_wideband_lambda", "value": lam, "unit": "lambda", "current_ma": curr_ma})
+    elif pid == 0x3C and b is not None:
+        out.update({"signal": "catalyst_temp_b1s1", "value": round((a * 256 + b) / 10.0 - 40.0, 1), "unit": "C"})
     elif pid == 0x42 and b is not None:
         out.update({"signal": "module_voltage", "value": round((a * 256 + b) / 1000.0, 3), "unit": "V"})
+    elif pid == 0x44 and b is not None:
+        out.update({"signal": "commanded_lambda", "value": round(((a * 256 + b) * 2.0) / 65536.0, 4), "unit": "lambda"})
     elif pid == 0x46:
         out.update({"signal": "ambient_temp", "value": float(a - 40), "unit": "C"})
     elif pid == 0x5B:

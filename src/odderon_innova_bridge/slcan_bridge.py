@@ -437,8 +437,8 @@ def _isotp_query(
     extended_29bit: bool = True,
     wait_s: float = 0.30,
 ) -> dict[str, bytes]:
-    """Send a strictly read-only OBD-II query (Modes 01/03/07/09/0A) with ISO-TP multi-frame FC reassembly."""
-    if not req_bytes or req_bytes[0] not in (0x01, 0x03, 0x07, 0x09, 0x0A):
+    """Send a strictly read-only OBD-II query (Modes 01/03/06/07/09/0A) with ISO-TP multi-frame FC reassembly."""
+    if not req_bytes or req_bytes[0] not in (0x01, 0x03, 0x06, 0x07, 0x09, 0x0A):
         raise ValueError("Refusing non-read-only OBD-II service")
     pad = bytes([len(req_bytes)]) + req_bytes + bytes([0x55] * (7 - len(req_bytes)))
     req_slcan = f"T18DB33F18{pad.hex().upper()}" if extended_29bit else f"t7DF8{pad.hex().upper()}"
@@ -1216,13 +1216,12 @@ def manage_5310_blackbox(
     """Inspect, dump/export to JSONL, or erase the 5310's 896 KB Bank-2 Flash black-box logger."""
     with OdderonSlcanClient(port) as c:
         if clear:
-            assert c._fd is not None
-            os.write(c._fd, b"~BBCLR\r")
+            os.write(c.fd, b"~BBCLR\r")
             buf = b""
             t0 = time.monotonic()
             while time.monotonic() - t0 < 15.0:
-                if select.select([c._fd], [], [], 0.1)[0]:
-                    buf += os.read(c._fd, 4096)
+                if select.select([c.fd], [], [], 0.1)[0]:
+                    buf += os.read(c.fd, 4096)
                     if b"BB_CLEARED" in buf:
                         break
             stat_raw = c.send_cmd("~BBSTAT", timeout=1.5)
@@ -1237,14 +1236,13 @@ def manage_5310_blackbox(
         if not dump and not export_path:
             return {"port": c.port, "status": status}
 
-        assert c._fd is not None
-        os.write(c._fd, b"~BBDUMP\r")
+        os.write(c.fd, b"~BBDUMP\r")
         buf = b""
         t0 = time.monotonic()
         last_rx = t0
         while time.monotonic() - t0 < 60.0:
-            if select.select([c._fd], [], [], 0.1)[0]:
-                chunk = os.read(c._fd, 8192)
+            if select.select([c.fd], [], [], 0.1)[0]:
+                chunk = os.read(c.fd, 8192)
                 if chunk:
                     buf += chunk
                     last_rx = time.monotonic()
@@ -1274,3 +1272,332 @@ def manage_5310_blackbox(
             if len(lines) > 200:
                 result["truncated_at"] = 200
         return result
+
+
+# ---- SAE J1979-DA Mode 06 (On-Board Monitoring & Per-Cylinder Misfire Counts) ----
+MODE06_MID_NAMES: dict[int, str] = {
+    0x01: "O2 Sensor Monitor Bank 1 Sensor 1",
+    0x02: "O2 Sensor Monitor Bank 1 Sensor 2",
+    0x03: "O2 Sensor Monitor Bank 1 Sensor 3",
+    0x05: "O2 Sensor Monitor Bank 2 Sensor 1",
+    0x06: "O2 Sensor Monitor Bank 2 Sensor 2",
+    0x21: "Catalyst Monitor Bank 1",
+    0x22: "Catalyst Monitor Bank 2",
+    0x31: "EGR / VVT Monitor Bank 1",
+    0x32: "EGR / VVT Monitor Bank 2",
+    0x3A: "EVAP Monitor (Cap Off)",
+    0x3B: "EVAP Monitor (0.090 in)",
+    0x3C: "EVAP Monitor (0.040 in)",
+    0x3D: "EVAP Monitor (0.020 in)",
+    0x41: "O2 Sensor Heater Monitor Bank 1 Sensor 1",
+    0x42: "O2 Sensor Heater Monitor Bank 1 Sensor 2",
+    0xA1: "Misfire Monitor General Data",
+    **{0xA1 + cyl: f"Misfire Cylinder {cyl} Data" for cyl in range(1, 13)},
+}
+
+MODE06_TID_NAMES: dict[int, str] = {
+    0x01: "Rich to lean sensor threshold voltage",
+    0x02: "Lean to rich sensor threshold voltage",
+    0x05: "Rich to lean switch time",
+    0x06: "Lean to rich switch time",
+    0x07: "Minimum sensor voltage for test cycle",
+    0x08: "Maximum sensor voltage for test cycle",
+    0x0B: "EWMA misfire counts (last 10 driving cycles)",
+    0x0C: "Misfire counts (last/current driving cycle)",
+}
+
+# Common SAE J1979-DA UASID scaling: (scale, offset, unit, signed)
+MODE06_UASIDS: dict[int, tuple[float, float, str, bool]] = {
+    0x01: (1.0, 0.0, "count", False),
+    0x02: (0.1, 0.0, "count", False),
+    0x0A: (0.000122, 0.0, "V", False),
+    0x0B: (0.001, 0.0, "V", False),
+    0x0C: (0.01, 0.0, "V", False),
+    0x10: (1.0, 0.0, "ms", False),
+    0x11: (100.0, 0.0, "ms", False),
+    0x12: (1.0, 0.0, "s", False),
+    0x20: (0.00390625, 0.0, "ratio", False),
+    0x24: (1.0, 0.0, "counts", False),
+    0x27: (0.01, 0.0, "g/s", False),
+    0x29: (0.25, 0.0, "Pa", False),
+    0x2A: (0.001, 0.0, "kg/h", False),
+    0x81: (1.0, 0.0, "count", True),
+    0x8B: (0.001, 0.0, "V", True),
+    0x8C: (0.01, 0.0, "V", True),
+    0x96: (0.1, 0.0, "C", True),
+    0x9D: (0.01, 0.0, "kPa", True),
+    0xA9: (0.25, 0.0, "Pa", True),
+}
+
+
+def _u16_to_s16(val: int) -> int:
+    return val - 0x10000 if val >= 0x8000 else val
+
+
+def decode_mode06_payload(payload: bytes) -> list[dict[str, Any]]:
+    """Decode an ISO-15765-4 Mode 06 positive response (0x46 + N x 9-byte test records)."""
+    if len(payload) < 10 or payload[0] != 0x46:
+        return []
+    body = payload[1:]
+    records: list[dict[str, Any]] = []
+    pos = 0
+    while pos + 9 <= len(body):
+        mid = body[pos]
+        tid = body[pos + 1]
+        uasid = body[pos + 2]
+        raw_val = (body[pos + 3] << 8) | body[pos + 4]
+        raw_min = (body[pos + 5] << 8) | body[pos + 6]
+        raw_max = (body[pos + 7] << 8) | body[pos + 8]
+        pos += 9
+
+        scale, offset, unit, signed = MODE06_UASIDS.get(uasid, (1.0, 0.0, f"uas_0x{uasid:02x}", uasid >= 0x80))
+        v_int = _u16_to_s16(raw_val) if signed else raw_val
+        lo_int = _u16_to_s16(raw_min) if signed else raw_min
+        hi_int = _u16_to_s16(raw_max) if signed else raw_max
+
+        val = round(v_int * scale + offset, 4)
+        lo = round(lo_int * scale + offset, 4)
+        hi = round(hi_int * scale + offset, 4)
+        passed = lo <= val <= hi
+        records.append(
+            {
+                "mid": f"0x{mid:02x}",
+                "monitor": MODE06_MID_NAMES.get(mid, f"Monitor 0x{mid:02X}"),
+                "tid": f"0x{tid:02x}",
+                "test": MODE06_TID_NAMES.get(tid, f"Test 0x{tid:02X}"),
+                "uasid": f"0x{uasid:02x}",
+                "value": val,
+                "min": lo,
+                "max": hi,
+                "unit": unit,
+                "passed": passed,
+                "is_misfire_mid": 0xA1 <= mid <= 0xAD,
+            }
+        )
+    return records
+
+
+def _parse_mode06_supported_mask(base_mid: int, payload: bytes) -> list[int]:
+    if len(payload) < 6 or payload[0] != 0x46 or payload[1] != (base_mid & 0xFF):
+        return []
+    mask = int.from_bytes(payload[2:6], "big")
+    out: list[int] = []
+    for bit in range(32):
+        if mask & (1 << (31 - bit)):
+            out.append(base_mid + 1 + bit)
+    return out
+
+
+def read_obd_mode06(
+    mids: list[int] | None = None,
+    *,
+    misfires_only: bool = False,
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Read strictly read-only SAE J1979 Mode 06 on-board test results and per-cylinder misfire counts."""
+    with OdderonSlcanClient(port) as c:
+        c.send_cmd("C")
+        c.send_cmd("S6" if bitrate == 500000 else "S5")
+        if c.send_cmd("O") == "\x07":
+            raise RuntimeError("Failed to open CAN1 in read-only OBD mode")
+
+        supported_mids: set[int] = set()
+        if mids is None:
+            for base in (0x00, 0x20, 0x40, 0x60, 0x80, 0xA0):
+                if base > 0x00 and base not in supported_mids:
+                    continue
+                replies = _isotp_query(c, bytes([0x06, base]), extended_29bit=extended_29bit, wait_s=0.30)
+                for pl in replies.values():
+                    supported_mids.update(_parse_mode06_supported_mask(base, pl))
+            if misfires_only:
+                target_mids = sorted(m for m in supported_mids if 0xA1 <= m <= 0xAD) or list(range(0xA1, 0xAA))
+            else:
+                priority = [0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0x21, 0x22, 0x01, 0x02, 0x31, 0x3C, 0x3D]
+                target_mids = [m for m in priority if (not supported_mids or m in supported_mids)]
+        else:
+            target_mids = [m & 0xFF for m in mids]
+
+        results: list[dict[str, Any]] = []
+        for mid in target_mids:
+            replies = _isotp_query(c, bytes([0x06, mid]), extended_29bit=extended_29bit, wait_s=0.35)
+            for ecu_id, pl in replies.items():
+                for rec in decode_mode06_payload(pl):
+                    rec["ecu_id"] = ecu_id
+                    results.append(rec)
+
+        c.send_cmd("C")
+
+    failed = [r for r in results if not r["passed"]]
+    nonzero_misfires = [r for r in results if r["is_misfire_mid"] and r["value"] > 0]
+    return {
+        "port": c.port,
+        "bitrate": bitrate,
+        "extended_29bit": extended_29bit,
+        "supported_mids": [f"0x{m:02x}" for m in sorted(supported_mids)],
+        "total_tests": len(results),
+        "failed_count": len(failed),
+        "nonzero_misfire_count": len(nonzero_misfires),
+        "failed_tests": failed,
+        "nonzero_misfires": nonzero_misfires,
+        "results": results,
+    }
+
+
+PRO_DIAG_PIDS: list[int] = [
+    0x0C, 0x0D, 0x04, 0x05, 0x0F, 0x11,
+    0x06, 0x07, 0x08, 0x09, 0x0B, 0x0E,
+    0x10, 0x23, 0x24, 0x34, 0x3C, 0x42,
+    0x2F, 0x5B,
+]
+
+
+def render_inspection_markdown(report: dict[str, Any]) -> str:
+    """Format a customer-ready Markdown vehicle diagnostic & health inspection report."""
+    vin = report.get("vin") or "Unavailable"
+    ts = report.get("timestamp_utc") or ""
+    lines = [
+        "# Vehicle Diagnostic Inspection Report",
+        "",
+        f"- **Generated (UTC):** {ts}",
+        f"- **VIN:** `{vin}`",
+        f"- **Bus:** `{report.get('bitrate', 500000)} bps` ({'29-bit CAN' if report.get('extended_29bit', True) else '11-bit CAN'})",
+        "",
+    ]
+
+    # 1. DTC Summary
+    scan = report.get("all_systems", {})
+    dtcs = scan.get("all_dtcs", [])
+    lines.append("## 1. All-System Fault Codes (OBD-II + UDS)")
+    if not dtcs:
+        lines.append("No stored, pending, permanent, or module UDS fault codes detected.")
+    else:
+        lines.append("| Code | Type | Module / ECU | Description |")
+        lines.append("| --- | --- | --- | --- |")
+        for d in dtcs:
+            code = d.get("code", "?")
+            kind = d.get("kind") or d.get("source") or "DTC"
+            ecu = d.get("module") or d.get("ecu_id") or "?"
+            desc = d.get("description") or describe_dtc(code)
+            lines.append(f"| `{code}` | {kind} | `{ecu}` | {desc} |")
+    lines.append("")
+
+    # 2. Smog / I/M Readiness
+    rdy = report.get("readiness", {})
+    lines.append("## 2. Smog / I/M Emissions Readiness")
+    if rdy:
+        lines.append(f"- **MIL (Check Engine Light):** `{'ON' if rdy.get('mil_on') else 'OFF'}` (DTC count: `{rdy.get('dtc_count', 0)}`)")
+        lines.append(f"- **Smog Ready:** `{'YES' if rdy.get('smog_ready') else 'INCOMPLETE'}`")
+        mons = rdy.get("monitors", {})
+        if isinstance(mons, dict) and mons:
+            lines.append("")
+            lines.append("| Monitor | Status |")
+            lines.append("| --- | --- |")
+            for k, v in mons.items():
+                lines.append(f"| {k} | `{v}` |")
+    else:
+        lines.append("Readiness data unavailable.")
+    lines.append("")
+
+    # 3. Mode 06 Misfire Check
+    m06 = report.get("mode06_misfires", {})
+    lines.append("## 3. Mode 06 Per-Cylinder Misfire Check")
+    m_res = m06.get("results", [])
+    if not m_res:
+        lines.append("No Mode 06 misfire counters returned (engine may be off or ECU does not expose MIDs A1-AD).")
+    else:
+        lines.append(f"- **Tests checked:** `{m06.get('total_tests', len(m_res))}` | **Failed:** `{m06.get('failed_count', 0)}` | **Non-zero misfires:** `{m06.get('nonzero_misfire_count', 0)}`")
+        lines.append("")
+        lines.append("| Monitor | Test | Value | Range | Result |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for r in m_res:
+            verdict = "PASS" if r.get("passed") else "FAIL"
+            lines.append(
+                f"| {r['monitor']} | {r['test']} | `{r['value']} {r['unit']}` | `{r['min']}..{r['max']}` | **{verdict}** |"
+            )
+    lines.append("")
+
+    # 4. Live Engine & Hybrid Telemetry
+    live = report.get("engine_snapshot", {})
+    lines.append("## 4. Live Engine & Electrical Snapshot")
+    if not live:
+        lines.append("No live Mode 01 readings returned.")
+    else:
+        lines.append("| Signal | Value | ECU |")
+        lines.append("| --- | --- | --- |")
+        for sig, entry in live.items():
+            lines.append(f"| {sig} | `{entry.get('value')} {entry.get('unit', '')}` | `{entry.get('ecu_id', '')}` |")
+    lines.append("")
+
+    # 5. 12V Battery / Charging Health
+    bat = report.get("battery_health")
+    if bat:
+        lines.append("## 5. 12V Battery & Charging Health")
+        lines.append(f"- **Verdict:** `{bat.get('verdict', 'N/A')}`")
+        lines.append(f"- **Min / Avg / Max:** `{bat.get('min_v')} V` / `{bat.get('avg_v')} V` / `{bat.get('max_v')} V`")
+        lines.append("")
+
+    lines.append("*Generated strictly in READ-ONLY mode by Odderon 5310 (`odderon-innova-bridge`).*")
+    return "\n".join(lines) + "\n"
+
+
+def generate_inspection_report(
+    *,
+    bitrate: int = 500000,
+    extended_29bit: bool = True,
+    mscan: bool = False,
+    include_battery: bool = True,
+    battery_duration_s: float = 5.0,
+    out_markdown: str | None = None,
+    port: str | None = None,
+) -> dict[str, Any]:
+    """Run a complete strictly read-only customer vehicle inspection and optionally write a Markdown report."""
+    from datetime import datetime, timezone
+
+    vin_info = read_obd_vin(bitrate=bitrate, extended_29bit=extended_29bit, port=port)
+    all_sys = scan_all_systems_readonly(bitrate=bitrate, extended_29bit=extended_29bit, mscan=mscan, port=port)
+    readiness = read_im_readiness(bitrate=bitrate, extended_29bit=extended_29bit, port=port)
+    mode06 = read_obd_mode06(misfires_only=True, bitrate=bitrate, extended_29bit=extended_29bit, port=port)
+    live_raw = poll_obd_mode01(PRO_DIAG_PIDS, bitrate=bitrate, extended_29bit=extended_29bit, port=port)
+
+    engine_snapshot: dict[str, dict[str, Any]] = {}
+    for entries in live_raw.get("readings", {}).values():
+        for e in entries:
+            sig = e.get("signal")
+            if sig and sig not in engine_snapshot:
+                engine_snapshot[sig] = e
+
+    freeze = None
+    if all_sys.get("all_dtcs"):
+        freeze = read_freeze_frame(bitrate=bitrate, extended_29bit=extended_29bit, port=port)
+
+    battery = None
+    if include_battery:
+        battery = run_battery_health_test(
+            duration_s=battery_duration_s,
+            bitrate=bitrate,
+            extended_29bit=extended_29bit,
+            port=port,
+        )
+
+    report: dict[str, Any] = {
+        "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "bitrate": bitrate,
+        "extended_29bit": extended_29bit,
+        "vin": vin_info.get("vin"),
+        "all_systems": all_sys,
+        "readiness": readiness,
+        "mode06_misfires": mode06,
+        "engine_snapshot": engine_snapshot,
+        "freeze_frame": freeze,
+        "battery_health": battery,
+    }
+    md = render_inspection_markdown(report)
+    if out_markdown:
+        out_path = Path(out_markdown)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(md, encoding="utf-8")
+        report["markdown_file"] = str(out_path)
+    report["markdown"] = md
+    return report

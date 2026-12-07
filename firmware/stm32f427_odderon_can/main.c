@@ -307,7 +307,7 @@ static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const u
     int is_std_diag_id = (!ext && id >= 0x700UL && id <= 0x7FFUL) ||
                          (ext && (id == 0x18DB33F1UL || (id & 0xFFFF00FFUL) == 0x18DA00F1UL));
     if (is_std_diag_id && pci_len >= 1 && pci_len <= 7) {
-        if (svc == 0x01 || svc == 0x02 || svc == 0x03 || svc == 0x07 || svc == 0x09 || svc == 0x0A) {
+        if (svc == 0x01 || svc == 0x02 || svc == 0x03 || svc == 0x06 || svc == 0x07 || svc == 0x09 || svc == 0x0A) {
             return 1;
         }
         /* Strictly read-only ISO 14229 UDS 0x19 (ReadDTCInformation: subfunc 0x01/0x02/0x0A) */
@@ -556,7 +556,7 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
                              obd_resp_t *out, int max_out, uint32_t wait_ms) {
     if (req_len < 1 || req_len > 7) return 0;
     uint8_t svc = req_bytes[0];
-    int is_ro_svc = (svc == 0x01 || svc == 0x02 || svc == 0x03 || svc == 0x07 || svc == 0x09 || svc == 0x0A || svc == 0x19 || svc == 0x22);
+    int is_ro_svc = (svc == 0x01 || svc == 0x02 || svc == 0x03 || svc == 0x06 || svc == 0x07 || svc == 0x09 || svc == 0x0A || svc == 0x19 || svc == 0x22);
     int is_pro_svc = (svc == 0x04 || svc == 0x10 || svc == 0x11 || svc == 0x14 || svc == 0x2E || svc == 0x2F || svc == 0x31 || svc == 0x3E);
     if (!is_ro_svc && !(is_pro_svc && is_pro_write_active())) return 0;
 
@@ -1056,8 +1056,8 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
     }
 
     /* Safety filter: READ-ONLY by default; write/control UDS allowed ONLY when physically unlocked */
-    int is_ro_req = (rlen > 0) && (req[0] == 0x01 || req[0] == 0x02 || req[0] == 0x03 || req[0] == 0x07
-                                   || req[0] == 0x09 || req[0] == 0x0A || req[0] == 0x19 || req[0] == 0x22);
+    int is_ro_req = (rlen > 0) && (req[0] == 0x01 || req[0] == 0x02 || req[0] == 0x03 || req[0] == 0x06
+                                   || req[0] == 0x07 || req[0] == 0x09 || req[0] == 0x0A || req[0] == 0x19 || req[0] == 0x22);
     int is_pro_req = (rlen > 0) && (req[0] == 0x04 || req[0] == 0x10 || req[0] == 0x11
                                     || req[0] == 0x14 || req[0] == 0x2E || req[0] == 0x2F
                                     || req[0] == 0x31 || req[0] == 0x3E);
