@@ -2,7 +2,7 @@ import json
 import time
 import unittest
 from unittest.mock import patch
-from odderon_innova_bridge.bounded_battery import BoundedClient, capture
+from odderon_innova_bridge.bounded_battery import BoundedClient, capture, decode_battery_sample
 
 
 class FakeClient:
@@ -24,11 +24,27 @@ class FakeClient:
         elif pid==0x0D: raw=bytes([self.speed])
         elif pid==0x5B: raw=b'\x35'
         elif pid==0x42: raw=b'\x38\xb5'
-        else: raw=b'\x00'*7
+        elif pid==0x9A: raw=bytes.fromhex('06004B00FF85')
+        else: raw=bytes.fromhex('073C5046000000')
         return {'0x18daf110':bytes([0x41,pid])+raw}
 
 
 class BoundedBatteryTests(unittest.TestCase):
+    def test_supported_fields_use_documented_signed_scaling_and_keep_unavailable_fields(self):
+        values=decode_battery_sample(0x9A,bytes.fromhex('419A06004B00FF85'))
+        self.assertEqual(values,{'pack_voltage_v':300.0,'pack_current_a':-12.3})
+        self.assertEqual(decode_battery_sample(0x9A,bytes.fromhex('419A00004B00FF85')),
+                         {'pack_voltage_v':None,'pack_current_a':None})
+        temps=decode_battery_sample(0xB7,bytes.fromhex('41B7073C5046000000'))
+        self.assertEqual(temps,{'cell_min_c':20,'cell_max_c':40,'cell_avg_c':30,
+                               'bus_bar_c':None,'battery_coolant_c':None})
+        self.assertAlmostEqual(decode_battery_sample(0x5B,bytes.fromhex('415B35'))['soc_pct'],20.7843137)
+        self.assertEqual(decode_battery_sample(0x42,bytes.fromhex('414238B5'))['ecu_supply_v'],14.517)
+
+    def test_truncated_and_misaddressed_payloads_cannot_be_scaled(self):
+        for payload in ('419A06004B00','415B06004B00FF85'):
+            with self.assertRaises(ValueError): decode_battery_sample(0x9A,bytes.fromhex(payload))
+
     def confirmation(self):
         return {'park':True,'parking_brake':True,'ignition':'ON_NOT_READY','confirmed_epoch':time.time()}
 

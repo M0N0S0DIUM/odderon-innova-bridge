@@ -14,6 +14,28 @@ from .slcan_bridge import (OdderonSlcanClient, _isotp_query_id, parse_slcan_fram
 PIDS = {0x00, 0x20, 0x40, 0x60, 0x80, 0xA0, 0x0D, 0x42, 0x5B, 0x9A, 0xB7}
 
 
+def decode_battery_sample(pid, payload):
+    """Scale ECU reports; individual support bits govern availability, never plausible bytes.
+
+    Bit/scaling reference: OBDb SAEJ1979 signalsets/v3/default.json (CC BY-SA 4.0).
+    Current polarity and physical battery condition require vehicle validation.
+    """
+    sizes = {0x5B: 1, 0x42: 2, 0x9A: 6, 0xB7: 7}
+    if pid not in sizes or payload[:2] != bytes((0x41, pid)) or len(payload) != sizes[pid]+2:
+        raise ValueError('Unexpected battery response format')
+    data = payload[2:]
+    if pid == 0x5B:
+        return {'soc_pct': data[0]*100/255}
+    if pid == 0x42:
+        return {'ecu_supply_v': int.from_bytes(data, 'big')/1000}
+    if pid == 0x9A:
+        return {'pack_voltage_v': int.from_bytes(data[2:4], 'big')/64 if data[0]&2 else None,
+                'pack_current_a': int.from_bytes(data[4:6], 'big', signed=True)/10 if data[0]&4 else None}
+    return {name: data[offset]-40 if data[0] & (1 << bit) else None
+            for name,offset,bit in (('cell_min_c',1,0),('cell_max_c',2,1),('cell_avg_c',3,2),
+                                    ('bus_bar_c',4,3),('battery_coolant_c',5,4))}
+
+
 class BoundedClient(OdderonSlcanClient):
     def __init__(self, port, record):
         device = (Path('/sys/class/tty')/Path(port).resolve().name/'device').resolve().parent
@@ -145,6 +167,10 @@ def capture(client, confirmation, record, clock=time.monotonic, sleep=time.sleep
         result[f'{pid:02X}'] = {'status': 'captured', 'ecu_count': len(replies)}
         if pid == 0x0D and any(len(p) != 3 or p[2] != 0 for p in replies.values()):
             raise RuntimeError('Vehicle not reporting zero speed; stop')
+        if pid != 0x0D:
+            readings = {ecu: decode_battery_sample(pid,payload) for ecu,payload in replies.items()}
+            record({'scaled_ecu_reports': readings, 'pid': f'{pid:02X}',
+                    'qualification': 'ECU-reported; physical context and current polarity not independently validated'})
     return result
 
 
