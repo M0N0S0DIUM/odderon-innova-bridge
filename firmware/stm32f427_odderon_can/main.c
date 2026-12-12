@@ -1156,9 +1156,14 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         return;
     }
 
-    int prev_open = g_can_open;
-    if (!g_can_open) {
-        uint32_t br = g_can_mscan ? 125000U : ((g_proto_idx >= 2) ? 250000U : 500000U);
+    if (g_host_control) {
+        esp32_send_reply(chan, link, "BUS BUSY\r\r>", 11);
+        return;
+    }
+
+    uint32_t br = g_can_mscan ? 125000U : ((g_proto_idx >= 2) ? 250000U : 500000U);
+    if (g_can_open != 2 || g_can_bitrate != br) {
+        if (g_can_open) can1_close();
         if (!can1_open(4, br)) {
             esp32_send_reply(chan, link, "UNABLE TO CONNECT\r\r>", 20);
             return;
@@ -1215,7 +1220,6 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         esp32_send_reply(chan, link, reply, (uint32_t)rp);
     }
 
-    if (!prev_open && !g_auto_obd) can1_close();
 }
 
 /* ---- USB-C Status & Lawicel SLCAN ---- */
@@ -1367,8 +1371,9 @@ static void handle_slcan_line(const char *s, int len) {
         stop_auto_obd_for_host();
         usb_cdc_puts(can1_open(2, g_can_bitrate) ? "\r" : "\x07");
     } else if (c == 'C') {
-        stop_auto_obd_for_host();
+        g_auto_obd = 0;
         can1_close();
+        g_host_control = 0;
         usb_cdc_puts("\r");
     } else if (c == 't' || c == 'T') {
         int ext = (c == 'T');
@@ -1467,9 +1472,13 @@ static void handle_slcan_line(const char *s, int len) {
 
 /* ---- Standalone Multi-Car Auto-OBD Poller (when no USB host controls CAN1) ---- */
 static void poll_standalone_obd(void) {
-    if (usb_cdc_is_configured() || g_host_control) {
+    if (usb_cdc_is_configured()) {
         if (g_auto_obd) { g_auto_obd = 0; can1_close(); }
         return;
+    }
+    if (g_host_control) {
+        can1_close();
+        g_host_control = 0;
     }
     /* Yield CAN bus while a phone/ELM327 wireless client is actively polling (TFT still updates via snoop) */
     if (g_last_wireless_ms != 0U && (g_ms - g_last_wireless_ms) < 3000U) {

@@ -447,7 +447,10 @@ void usb_cdc_poll(void) {
     kick_ep1_tx();
 }
 
-int usb_cdc_is_configured(void) { return g_configured; }
+int usb_cdc_is_configured(void) {
+    /* VBUS sensing is disabled. The core suspends when USB stops sending frames. */
+    return g_configured && !(DSTS & 1UL); /* SUSPSTS */
+}
 
 int usb_cdc_read_byte(uint8_t *out) {
     if (g_rx_rd == g_rx_wr) return 0;
