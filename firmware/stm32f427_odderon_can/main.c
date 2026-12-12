@@ -122,6 +122,8 @@ static uint32_t g_last_bb_ms = 0;
 static uint32_t g_last_wdog_beep_ms = 0;
 static int      g_auto_obd = 0;        /* 1=standalone read-only Mode 01 polling active */
 static int      g_host_control = 0;    /* 1=USB SLCAN host owns CAN1 */
+static int      g_diagnostic_hold = 0; /* Opt-in host-only hold; power cycle clears it */
+static int      g_diagnostic_usb_tx = 0;
 static uint8_t  g_proto_idx = 0;       /* 0=500k/29b, 1=500k/11b, 2=250k/29b, 3=250k/11b */
 static uint8_t  g_auto_pid_idx = 0;
 static uint32_t g_auto_last_ms = 0;
@@ -153,7 +155,7 @@ static int is_vehicle_parked(void) {
 }
 
 static int is_pro_write_active(void) {
-    return g_svc.pro_unlocked && is_vehicle_parked() && ((int32_t)(g_svc.pro_expire_ms - g_ms) > 0);
+    return !g_diagnostic_hold && g_svc.pro_unlocked && is_vehicle_parked() && ((int32_t)(g_svc.pro_expire_ms - g_ms) > 0);
 }
 
 static void gpio_set_mode(GPIO_TypeDef *g, uint32_t pin, uint32_t mode) {
@@ -297,7 +299,7 @@ static int can1_open(int mode, uint32_t bitrate) {
     if (!(CAN1_MSR & (1UL << 0))) return 0;
 
     uint32_t mcr = (1UL << 6) | (1UL << 2) | (1UL << 0);
-    if (mode == 4) mcr |= (1UL << 4); /* NART=1 */
+    if (mode == 4 || g_diagnostic_hold) mcr |= (1UL << 4); /* NART=1: no uncontrolled retransmission */
     CAN1_MCR = mcr;
 
     uint32_t btr = (bitrate == 125000U) ? 0x00380017UL
@@ -374,6 +376,8 @@ static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const u
 }
 
 static int can1_tx_raw(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
+    if (g_diagnostic_hold && (!g_diagnostic_usb_tx || !usb_cdc_is_configured() ||
+        !is_allowed_readonly_obd_tx(id, ext, dlc, d))) return 0;
     if (!(CAN1_TSR & (1UL << 26))) return 0;
     CAN1_TDT0R = dlc & 0xFU;
     CAN1_TDL0R = (uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
@@ -602,6 +606,7 @@ typedef struct {
 
 static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes, uint8_t req_len,
                              obd_resp_t *out, int max_out, uint32_t wait_ms) {
+    if (g_diagnostic_hold) return 0; /* Only explicitly supplied USB frames may transmit. */
     if (req_len < 1 || req_len > 7) return 0;
     uint8_t svc = req_bytes[0];
     int ro_ok = is_std_diag_can_id(tx_id, ext29) && is_allowed_readonly_payload(req_bytes, req_len);
@@ -840,6 +845,7 @@ static int verify_parked_live(void) {
 
 /* ---- Two-Step Hardware-Confirmed Safe DTC Clear (ONLY callable via physical ERASE + ENTER) ---- */
 static void execute_confirmed_dtc_clear(void) {
+    if (g_diagnostic_hold) return;
     g_dtcs.confirm_erase = 0;
     if (!verify_parked_live()) {
         set_svc_status("DENIED: NEED LIVE 0 KPH (IGN ON)");
@@ -880,6 +886,7 @@ static void execute_confirmed_dtc_clear(void) {
 
 /* ---- Service Menu Confirmed Action Dispatcher (View 4) ---- */
 static void execute_service_action(int action) {
+    if (g_diagnostic_hold) return;
     g_svc.confirm_action = -1;
 
     if (action == 0) {
@@ -1156,7 +1163,7 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         return;
     }
 
-    if (g_host_control) {
+    if (g_host_control || g_diagnostic_hold) {
         esp32_send_reply(chan, link, "BUS BUSY\r\r>", 11);
         return;
     }
@@ -1248,6 +1255,7 @@ static void emit_status_json(void) {
     usb_cdc_puts("{\"fw\":\"odderon-5310-can-1.0\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
     usb_cdc_puts(pro ? "pro_write" : (g_auto_obd ? "auto_obd" : (g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly"))));
     usb_cdc_puts("\",\"pro_unlocked\":"); usb_cdc_puts(pro ? "true" : "false");
+    usb_cdc_puts(",\"diagnostic_hold\":"); usb_cdc_puts(g_diagnostic_hold ? "true" : "false");
     usb_cdc_puts(",\"view\":\""); usb_cdc_puts(VNAMES[vi]);
     usb_cdc_puts("\",\"bus\":\""); usb_cdc_puts(g_can_mscan ? "mscan_p3_11" : "hscan_p6_14");
     usb_cdc_puts("\",\"wireless\":\"");
@@ -1318,6 +1326,21 @@ static void stop_auto_obd_for_host(void) {
     if (g_auto_obd) { g_auto_obd = 0; can1_close(); }
 }
 
+static void enter_diagnostic_hold(void) {
+    g_diagnostic_hold = 1;
+    g_auto_obd = 0;
+    g_host_control = 1;
+    g_svc.pro_unlocked = 0;
+    can1_close();
+    esp32_set_enabled(0, g_ms);
+}
+
+static int diagnostic_hold_blocks_standalone(void) {
+    if (!g_diagnostic_hold) return 0;
+    if (!usb_cdc_is_configured() && g_can_open) can1_close();
+    return 1; /* USB reconnect must never restart polling or reopen CAN. */
+}
+
 /* Canonical 1..8 tool order matching the 2x4 Tools Menu grid */
 static const uint8_t TOOL_ORDER[8] = { 0, 5, 2, 6, 1, 3, 8, 4 };
 
@@ -1349,7 +1372,18 @@ static void switch_view(int v) {
 static void handle_slcan_line(const char *s, int len) {
     if (len <= 0) return;
     char c = s[0];
-    if (c == 'V') { usb_cdc_puts("V0100\r"); }
+    if (len == 6 && s[0] == '~' && s[1] == 'D' && s[2] == 'H' &&
+        s[3] == 'O' && s[4] == 'L' && s[5] == 'D') {
+        enter_diagnostic_hold();
+        usb_cdc_puts("DIAGNOSTIC_HOLD\r");
+        return;
+    }
+    if (g_diagnostic_hold && !(c == 'V' || c == 'N' || c == 'F' || c == '?' ||
+        c == 'C' || c == 'S' || c == 'L' || c == 'O' || c == 't' || c == 'T')) {
+        usb_cdc_puts("\x07");
+        return;
+    }
+    if (c == 'V') { usb_cdc_puts("V0101\r"); }
     else if (c == 'N') { usb_cdc_puts("N5310\r"); }
     else if (c == 'F') { usb_cdc_puts("F00\r"); }
     else if (c == 'S' && len >= 2) {
@@ -1399,7 +1433,10 @@ static void handle_slcan_line(const char *s, int len) {
             usb_cdc_puts("\x07");
             return;
         }
-        if (can1_tx_raw(id, ext, (uint8_t)dlc, d)) {
+        g_diagnostic_usb_tx = 1;
+        int sent = can1_tx_raw(id, ext, (uint8_t)dlc, d);
+        g_diagnostic_usb_tx = 0;
+        if (sent) {
             g_tx_frames++;
             usb_cdc_puts(ext ? "Z\r" : "z\r");
         } else {
@@ -1472,6 +1509,7 @@ static void handle_slcan_line(const char *s, int len) {
 
 /* ---- Standalone Multi-Car Auto-OBD Poller (when no USB host controls CAN1) ---- */
 static void poll_standalone_obd(void) {
+    if (diagnostic_hold_blocks_standalone()) return;
     if (usb_cdc_is_configured()) {
         if (g_auto_obd) { g_auto_obd = 0; can1_close(); }
         return;
