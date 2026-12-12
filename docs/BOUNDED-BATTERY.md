@@ -31,12 +31,17 @@ compiles and executes actual firmware guard functions against fake registers,
 covering link loss/reconnect, internal versus host TX, listen-only mode, PRO
 override denial, arbitrary IDs and prohibited diagnostic services.
 
-Candidate is **not deployed**. Prior project image and candidate have passed the
+V0101 was deployed on the USB-only bench after explicit owner approval. CRC
+`9ed01acf` matched. Hold/radio/write state survived USB data deauthorization and
+reauthorization; TX stayed zero and PHY/loopback requests were refused. CAN-open
+returned a rejection on this disconnected bench, so active-to-closed hardware
+transition remains unverified. Do not bypass the initialization failure; a properly
+powered setup must pass before acquisition. Prior project image and candidate passed the
 existing flash tool's vector/48 KiB slot validation. Private hashes, metadata replies
 and rollback image: `~/Documents/Reports/innova-parked-20261212/` on Lab. Flash only
 after owner approval, USB bench only, disconnected from OBD. Existing flasher writes
 application sectors 1–3 and checks CRC before boot; recovery bootloader and black-box
-flash are retained. For rollback, disconnect OBD first and power cycle to clear hold,
+flash were retained. For rollback, disconnect OBD first and power cycle to clear hold,
 then restore the preserved V0100 application with the existing flasher. Physical
 rollback flashing and link-loss behavior remain bench commissioning gates.
 
@@ -45,7 +50,19 @@ obtain confirmation before any ignition change. Establish occupied-OBD-port rout
 USB continuity and laptop sleep inhibition. No unverified splitter or MCU adapter.
 Read support masks before 015B/019A/0142, at no more than one PID query per second,
 with bounded ISO-TP flow control, raw replies retained and no retries on error.
-Temperature remains unavailable until an exact documented supported path is verified.
+`python -m odderon_innova_bridge.bounded_battery` is the narrow acquisition entry
+point: a fresh confirmation file is mandatory, with `park`, `parking_brake`,
+`ignition` (`ON_NOT_READY` or `READY`) and `confirmed_epoch`. READY also requires
+`well_ventilated: true`. It verifies the exact USB device, firmware and hold, uses
+at most 11 PID queries over 30 seconds, requires zero-speed evidence, captures raw
+replies privately and rejects negative/stale/malformed replies and CAN errors.
+It reuses existing ISO-TP logic, adding strict response-address/length checks.
+
+Standard PID 01B7 is a documented optional cell-temperature path; query it only
+if the ECU advertises support. Manufacturer-specific temperature reads remain
+unqualified and are not attempted. Numeric scaling/support-flag reference:
+[OBDb SAEJ1979](https://github.com/OBDb/SAEJ1979/blob/main/signalsets/v3/default.json)
+(CC BY-SA 4.0). A supported PID alone does not establish valid individual fields.
 Never use session/security/control/reset/clear requests or unlock PRO. Unplug OBD
 before USB disconnect/power cycle. Simultaneous Comma recording depends on verified
 power/pass-through arrangements; it is not established by the USB bench check.
