@@ -3,6 +3,7 @@ import time
 import unittest
 from unittest.mock import patch
 from odderon_innova_bridge.bounded_battery import BoundedClient, capture, decode_battery_sample
+from odderon_innova_bridge.vci_protocol import decode_mode01_value
 
 
 class FakeClient:
@@ -40,6 +41,13 @@ class BoundedBatteryTests(unittest.TestCase):
                                'bus_bar_c':None,'battery_coolant_c':None})
         self.assertAlmostEqual(decode_battery_sample(0x5B,bytes.fromhex('415B35'))['soc_pct'],20.7843137)
         self.assertEqual(decode_battery_sample(0x42,bytes.fromhex('414238B5'))['ecu_supply_v'],14.517)
+        # Parity with generic vci_protocol Mode 01 decoder (support-bit-gated)
+        vci_9a = decode_mode01_value(0x9A, bytes.fromhex('06004B00FF85'))
+        self.assertEqual((vci_9a['pack_voltage_v'], vci_9a['pack_current_a']), (300.0, -12.3))
+        vci_9a_unsup = decode_mode01_value(0x9A, bytes.fromhex('00004B00FF85'))
+        self.assertEqual((vci_9a_unsup['pack_voltage_v'], vci_9a_unsup['pack_current_a']), (None, None))
+        vci_b7 = decode_mode01_value(0xB7, bytes.fromhex('073C5046000000'))
+        self.assertEqual((vci_b7['cell_min_c'], vci_b7['cell_max_c'], vci_b7['cell_avg_c'], vci_b7['bus_bar_c']), (20.0, 40.0, 30.0, None))
 
     def test_truncated_and_misaddressed_payloads_cannot_be_scaled(self):
         for payload in ('419A06004B00','415B06004B00FF85'):

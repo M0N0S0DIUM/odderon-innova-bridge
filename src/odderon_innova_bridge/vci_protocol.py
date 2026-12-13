@@ -105,7 +105,7 @@ MODE01_PID_SIZES: dict[int, int] = {
     0x0F: 1, 0x10: 2, 0x11: 1, 0x1F: 2, 0x20: 4, 0x21: 2, 0x22: 2,
     0x23: 2, 0x24: 4, 0x2F: 1, 0x33: 1, 0x34: 4, 0x3C: 2, 0x40: 4,
     0x41: 4, 0x42: 2, 0x43: 2, 0x44: 2, 0x45: 1, 0x46: 1, 0x4F: 1,
-    0x50: 1, 0x5B: 1, 0x5C: 1, 0x5E: 2, 0x60: 4, 0x80: 4, 0xA6: 4,
+    0x50: 1, 0x5B: 1, 0x5C: 1, 0x5E: 2, 0x60: 4, 0x80: 4, 0x9A: 6, 0xA0: 4, 0xA6: 4, 0xB7: 7,
 }
 
 
@@ -370,9 +370,35 @@ def decode_mode01_value(pid: int, data: bytes) -> dict[str, Any]:
         out.update({"signal": "oil_temp", "value": float(a - 40), "unit": "C"})
     elif pid == 0x5E and b is not None:
         out.update({"signal": "fuel_rate", "value": round((a * 256 + b) / 20.0, 3), "unit": "L/h"})
+    elif pid == 0x9A and len(data) == 6:
+        # SAE J1979DA PID 0x9A: per-field support bitmask in data[0] governs availability.
+        support = data[0]
+        pack_v = round(int.from_bytes(data[2:4], "big") / 64.0, 3) if (support & 0x02) else None
+        pack_a = round(int.from_bytes(data[4:6], "big", signed=True) / 10.0, 2) if (support & 0x04) else None
+        out.update({
+            "signal": "hv_battery_system",
+            "support_mask": f"0x{support:02x}",
+            "pack_voltage_v": pack_v,
+            "pack_current_a": pack_a,
+            "unit": "V,A",
+        })
     elif pid == 0xA6 and len(data) >= 4:
         raw_odo = int.from_bytes(data[:4], "big")
         out.update({"signal": "odometer", "value": raw_odo / 10.0, "unit": "km"})
+    elif pid == 0xB7 and len(data) == 7:
+        # SAE J1979DA PID 0xB7: per-field support bitmask in data[0] governs temperature slots.
+        support = data[0]
+        temps = {
+            name: float(data[offset] - 40) if (support & (1 << bit)) else None
+            for name, offset, bit in (
+                ("cell_min_c", 1, 0),
+                ("cell_max_c", 2, 1),
+                ("cell_avg_c", 3, 2),
+                ("bus_bar_c", 4, 3),
+                ("battery_coolant_c", 5, 4),
+            )
+        }
+        out.update({"signal": "hv_battery_temps", "support_mask": f"0x{support:02x}", "unit": "°C", **temps})
     return out
 
 
