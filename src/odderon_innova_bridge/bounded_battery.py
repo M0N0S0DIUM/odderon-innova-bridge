@@ -58,7 +58,7 @@ class BoundedClient(OdderonSlcanClient):
             if self.held:
                 if self.send_cmd('C', timeout=0.5) != '':
                     raise RuntimeError('CAN-close reply was unexpected')
-                check_status(self, closed=True)
+                self.record({'final_status': check_status(self, closed=True)})
         except Exception as close_error:
             self.record({'cleanup_error': str(close_error)})
             if exc is None:
@@ -230,6 +230,11 @@ def main():
                         raise RuntimeError('Unexpected transmit counter during USB-only preflight')
                     record({'bench_check': 'hold_verified', 'status': status})
                 else:
+                    record({'operator_confirmation': {
+                        key: confirmation[key] for key in ('park', 'parking_brake', 'ignition',
+                                                            'well_ventilated', 'confirmed_epoch')
+                        if key in confirmation
+                    }})
                     result = capture(client, confirmation, record)
             if not args.confirm_usb_only:
                 record({'result': result})
