@@ -88,7 +88,7 @@ class BoundedClient(OdderonSlcanClient):
                         if len(self._buf) > 4096: raise RuntimeError('Oversized serial response')
 
     def send_cmd(self, command, timeout=1.0):
-        if command not in ('V', 'N', '?', '~DHOLD', 'C', 'S6', 'O'):
+        if command not in ('V', 'N', '?', '~DHOLD', 'C', 'S6', 'L', 'O'):
             raise ValueError('Not an approved metadata/connection command')
         self._drain(); self.record({'usb_command': command})
         os.write(self.fd, (command+'\r').encode())
