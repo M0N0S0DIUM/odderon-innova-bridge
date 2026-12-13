@@ -47,10 +47,24 @@ class BoundedClient(OdderonSlcanClient):
         self.pid = None
         self.pending = set()
         self.ack = False
+        self.held = False
         super().__init__(port)
         try: fcntl.ioctl(self.fd, termios.TIOCEXCL)
         except OSError:
             os.close(self.fd); raise
+
+    def __exit__(self, exc_type, exc, traceback):
+        try:
+            if self.held:
+                if self.send_cmd('C', timeout=0.5) != '':
+                    raise RuntimeError('CAN-close reply was unexpected')
+                check_status(self, closed=True)
+        except Exception as close_error:
+            self.record({'cleanup_error': str(close_error)})
+            if exc is None:
+                raise
+        finally:
+            os.close(self.fd)
 
     def _drain(self):
         end = time.monotonic()+0.05
@@ -81,7 +95,10 @@ class BoundedClient(OdderonSlcanClient):
         for line in self.tokens(timeout):
             if parse_slcan_frame(line): continue
             if command == '?' and not line.startswith('{'): continue
-            self.record({'usb_reply': line}); return line
+            self.record({'usb_reply': line})
+            if command == '~DHOLD' and line == 'DIAGNOSTIC_HOLD':
+                self.held = True
+            return line
         raise TimeoutError('No command acknowledgment; stop without retry')
 
     def read_lines(self, seconds):
@@ -132,12 +149,16 @@ def check_status(client, closed=False):
     return status
 
 
-def capture(client, confirmation, record, clock=time.monotonic, sleep=time.sleep):
+def validate_confirmation(confirmation):
     if (confirmation.get('park') is not True or confirmation.get('parking_brake') is not True
         or confirmation.get('ignition') not in ('ON_NOT_READY', 'READY')
         or (confirmation.get('ignition') == 'READY' and confirmation.get('well_ventilated') is not True)
         or not 0 <= time.time()-confirmation.get('confirmed_epoch', 0) <= 300):
         raise ValueError('Requires fresh operator confirmation; no ignition change is automatic')
+
+
+def capture(client, confirmation, record, clock=time.monotonic, sleep=time.sleep):
+    validate_confirmation(confirmation)
     if client.send_cmd('V') != 'V0101': raise RuntimeError('Diagnostic-hold firmware required')
     if client.send_cmd('~DHOLD') != 'DIAGNOSTIC_HOLD': raise RuntimeError('Hold not acknowledged')
     check_status(client, closed=True)
@@ -165,10 +186,14 @@ def capture(client, confirmation, record, clock=time.monotonic, sleep=time.sleep
             result[f'{pid:02X}'] = {'status': 'not_advertised'}; continue
         replies = query(pid)
         result[f'{pid:02X}'] = {'status': 'captured', 'ecu_count': len(replies)}
-        if pid == 0x0D and any(len(p) != 3 or p[2] != 0 for p in replies.values()):
-            raise RuntimeError('Vehicle not reporting zero speed; stop')
+        if pid == 0x0D and any(len(p) != 3 or p[2] != 0 or pid not in supported.get(ecu, ())
+                              for ecu, p in replies.items()):
+            raise RuntimeError('Vehicle not reporting zero speed from advertised responders; stop')
         if pid != 0x0D:
-            readings = {ecu: decode_battery_sample(pid,payload) for ecu,payload in replies.items()}
+            readings = {ecu: decode_battery_sample(pid, payload) for ecu, payload in replies.items()
+                        if pid in supported.get(ecu, ())}
+            if not readings:
+                raise RuntimeError('No response from an ECU advertising this PID; stop')
             record({'scaled_ecu_reports': readings, 'pid': f'{pid:02X}',
                     'qualification': 'ECU-reported; physical context and current polarity not independently validated'})
     return result
@@ -177,17 +202,37 @@ def capture(client, confirmation, record, clock=time.monotonic, sleep=time.sleep
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', required=True)
-    parser.add_argument('--confirmation', type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--confirmation', type=Path)
+    mode.add_argument('--confirm-usb-only', action='store_true',
+                      help='OBD physically disconnected; verify and arm hold over USB only')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
-    confirmation = json.loads(args.confirmation.read_text())
+    confirmation = None if args.confirm_usb_only else json.loads(args.confirmation.read_text())
+    if not args.confirm_usb_only:
+        validate_confirmation(confirmation)
     with args.output.open('x') as stream:
         def record(event):
             stream.write(json.dumps({'epoch': time.time(), **event})+'\n'); stream.flush(); os.fsync(stream.fileno())
         try:
             with BoundedClient(args.port, record) as client:
-                record({'result': capture(client, confirmation, record)})
+                if args.confirm_usb_only:
+                    if client.send_cmd('V') != 'V0101' or client.send_cmd('N') != 'N5310':
+                        raise RuntimeError('Unexpected scanner version or serial reply')
+                    before = json.loads(client.send_cmd('?'))
+                    if before.get('mode') != 'closed' or int(before['tx_hex'], 16) != 0:
+                        raise RuntimeError('USB-only preflight requires closed CAN and zero transmitted frames')
+                    if client.send_cmd('~DHOLD') != 'DIAGNOSTIC_HOLD':
+                        raise RuntimeError('Hold not acknowledged')
+                    status = check_status(client, closed=True)
+                    if int(status['tx_hex'], 16) != 0:
+                        raise RuntimeError('Unexpected transmit counter during USB-only preflight')
+                    record({'bench_check': 'hold_verified', 'status': status})
+                else:
+                    result = capture(client, confirmation, record)
+            if not args.confirm_usb_only:
+                record({'result': result})
         except Exception as exc:
             record({'stopped': type(exc).__name__, 'reason': str(exc)}); raise
 

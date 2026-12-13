@@ -66,3 +66,19 @@ unqualified and are not attempted. Numeric scaling/support-flag reference:
 Never use session/security/control/reset/clear requests or unlock PRO. Unplug OBD
 before USB disconnect/power cycle. Simultaneous Comma recording depends on verified
 power/pass-through arrangements; it is not established by the USB bench check.
+
+## Host preflight and completion receipt
+
+Once the operator confirms exclusive ownership and that the scanner is USB-only,
+run the bounded entry point with `--confirm-usb-only --port DEVICE --output NEW.jsonl`.
+This verifies V0101/N5310, requires a closed interface and zero TX, and arms hold
+with wireless off and PRO locked. It never opens CAN. If the scanner loses power,
+repeat the USB-only preflight before attaching OBD. A failed preflight requires
+review of its receipt before any vehicle step.
+
+For an authorized parked run, use `--confirmation CONFIRMATION.json` instead.
+The tool requires zero-speed responses from advertisers and attributes battery
+values to each responding ECU that advertised the PID. It records a terminal
+result only after CAN close and a held/closed status reply. A failed check is
+recorded as a stopped capture and must be investigated before any second run.
+The host-only checks do not change the firmware or the diagnostic query budget.

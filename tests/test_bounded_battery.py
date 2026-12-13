@@ -66,6 +66,30 @@ class BoundedBatteryTests(unittest.TestCase):
             capture(client,self.confirmation(),lambda event:None,sleep=lambda seconds:None)
         self.assertNotIn(0x5B,client.requests)
 
+    def test_cleanup_checks_closed_status_before_completion_and_always_closes_fd(self):
+        client = object.__new__(BoundedClient)
+        client.fd = 999
+        client.held = True
+        client.record = lambda event: None
+        fake = FakeClient()
+        client.send_cmd = lambda command, timeout=1: fake.send_cmd(command)
+        with patch('odderon_innova_bridge.bounded_battery.os.close') as close_fd:
+            client.__exit__(None, None, None)
+            self.assertEqual(fake.commands, ['C', '?'])
+            close_fd.assert_called_once_with(999)
+        fake.mode = 'obd_readonly'
+        with patch('odderon_innova_bridge.bounded_battery.os.close') as close_fd:
+            with self.assertRaisesRegex(RuntimeError, 'Unsafe or unexpected scanner state'):
+                client.__exit__(None, None, None)
+            close_fd.assert_called_once_with(999)
+
+    def test_speed_reply_must_be_advertised_by_responding_ecu(self):
+        client = FakeClient()
+        query = client.query
+        client.query = lambda pid: {'0x18daf102': b'\x41\x0d\x00'} if pid == 0x0D else query(pid)
+        with self.assertRaisesRegex(RuntimeError, 'zero speed from advertised responders'):
+            capture(client, self.confirmation(), lambda event: None, sleep=lambda seconds: None)
+
     def test_real_isotp_reassembly_sends_only_query_and_matched_flow_control(self):
         client=object.__new__(BoundedClient); client.fd=999; client.pending=set()
         client.record=lambda event:None; client._drain=lambda:None
