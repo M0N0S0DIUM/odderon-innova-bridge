@@ -1,17 +1,20 @@
 import json
 import unittest
+from unittest.mock import patch
 
-from odderon_innova_bridge.passive_capture import passive_capture
+from odderon_innova_bridge.passive_capture import BoundedClient, capture_receipt, passive_capture
 
 
 class FakePassiveClient:
-    def __init__(self, frames=None, tx_hex="0x0"):
+    def __init__(self, frames=None, tx_hex="0x00000000", overrides=None):
         self.mode = "closed"
         self.commands = []
         self.tx_hex = tx_hex
         self._batches = list(frames or [])
+        self.overrides = overrides or {}
+        self.received = 0
 
-    def send_cmd(self, command):
+    def send_cmd(self, command, timeout=1.0):
         self.commands.append(command)
         if command == "V":
             return "V0101"
@@ -34,14 +37,20 @@ class FakePassiveClient:
                 "bus": "hscan_p6_14",
                 "bitrate": 500000,
                 "tx_hex": self.tx_hex,
-                "can1_esr": "0x0",
+                "rx_hex": f"0x{self.received:08X}",
+                "blocked_hex": "0x00000000",
+                "can1_esr": "0x00000000",
+                "can1_btr": "0x80380005" if self.mode == "listen_only" else "0x00380005",
                 "mode": self.mode,
+                **self.overrides.get(self.commands.count("?"), {}),
             })
         return ""
 
     def tokens(self, seconds):
         if self._batches:
-            return iter(self._batches.pop(0))
+            batch = self._batches.pop(0)
+            self.received += len(batch)
+            return iter(batch)
         return iter(())
 
 
@@ -68,9 +77,62 @@ class PassiveCaptureTests(unittest.TestCase):
         self.assertIn("~DHOLD", client.commands)
 
     def test_nonzero_tx_counter_fails_closed(self):
-        client = FakePassiveClient(tx_hex="0x1")
+        client = FakePassiveClient(tx_hex="0x00000001")
         with self.assertRaisesRegex(RuntimeError, "Unsafe or unexpected passive scanner state"):
             passive_capture(client, 1.0, lambda e: None)
+
+    def _receipt(self, overrides, events, *, omit_close_status=False):
+        # Use the production context manager with no device or serial I/O.
+        usb = FakePassiveClient(frames=[["t17C8000105DC00000012"]], overrides=overrides)
+        client = object.__new__(BoundedClient)
+        client.held, client.fd = True, -1
+        client.send_cmd, client.tokens = usb.send_cmd, usb.tokens
+
+        def connect(port, record):
+            client.record = (lambda event: None) if omit_close_status else record
+            return client
+
+        with patch("odderon_innova_bridge.passive_capture.BoundedClient", connect), \
+                patch("odderon_innova_bridge.bounded_battery.os.close") as close:
+            try:
+                return capture_receipt("fake", 1, events.append, iter([0, .1, 1, 1]).__next__)
+            finally:
+                close.assert_called_once_with(-1)
+                self.assertEqual(usb.commands[-2:], ["C", "?"])
+                self.assertNotIn("O", usb.commands)
+
+    def test_register_attestation_required_on_open_and_at_end(self):
+        for sample in (2, 3):
+            for register in (None, "0x00380005", "0xC0380005", "0x8038000B"):
+                with self.subTest(sample=sample, register=register):
+                    events = []
+                    with self.assertRaisesRegex(RuntimeError, "Unsafe or unexpected"):
+                        self._receipt({sample: {"can1_btr": register}}, events)
+                    self.assertFalse(any("result" in e for e in events))
+
+    def test_counter_regression_or_blocked_transmission_fails_receipt(self):
+        for overrides in ({1: {"rx_hex": "0x00000001"}}, {3: {"rx_hex": "0x00000000"}},
+                          {4: {"rx_hex": "0x00000000"}}, {4: {"blocked_hex": "0x00000001"}},
+                          {4: {"tx_hex": "0x00000001"}}, {4: {"tx_hex": None}}):
+            with self.subTest(overrides=overrides):
+                events = []
+                with self.assertRaisesRegex(RuntimeError, "Unsafe or unexpected"):
+                    self._receipt(overrides, events)
+                self.assertFalse(any("result" in e or "passive_summary" in e for e in events))
+
+    def test_no_receipt_without_closed_status(self):
+        events = []
+        with self.assertRaisesRegex(RuntimeError, "Unsafe or unexpected"):
+            self._receipt({}, events, omit_close_status=True)
+        self.assertFalse(any("result" in e or "passive_summary" in e for e in events))
+
+    def test_verified_close_precedes_success(self):
+        events = []
+        summary = self._receipt({}, events)
+        self.assertEqual(summary["rx_counter_delta"], 1)
+        self.assertEqual(events[-3]["final_status"]["mode"], "closed")
+        self.assertEqual(events[-2], {"passive_summary": summary})
+        self.assertEqual(events[-1], {"result": summary})
 
     def test_duration_bounds_enforced(self):
         client = FakePassiveClient()
