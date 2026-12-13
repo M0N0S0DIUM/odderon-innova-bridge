@@ -783,6 +783,7 @@ def _isotp_query_id(
     t0 = time.monotonic()
     while time.monotonic() - t0 < wait_s:
         lines = client.read_lines(0.03)
+        fc_sent_in_batch = False
         for line in lines:
             fr = parse_slcan_frame(line)
             if fr is None or len(fr.data) < 2:
@@ -804,7 +805,11 @@ def _isotp_query_id(
                 pending[fr.can_id] = (total, buf, fr.extended, 1)
                 fc = _isotp_fc_slcan(fr.can_id, fr.extended)
                 if fc:
+                    if fc_sent_in_batch:
+                        # Pace back-to-back Flow Controls so STM32 CAN1 Mailbox 0 drains (~0.3 ms wire time).
+                        time.sleep(0.003)
                     os.write(client.fd, (fc + "\r").encode("ascii"))
+                    fc_sent_in_batch = True
             elif ptype == 2 and fr.can_id in pending:
                 total, buf, ext, exp_sn = pending[fr.can_id]
                 got_sn = fr.data[0] & 0x0F

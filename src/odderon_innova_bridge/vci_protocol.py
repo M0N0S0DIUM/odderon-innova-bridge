@@ -373,11 +373,13 @@ def decode_mode01_value(pid: int, data: bytes) -> dict[str, Any]:
     elif pid == 0x9A and len(data) == 6:
         # SAE J1979DA PID 0x9A: per-field support bitmask in data[0] governs availability.
         support = data[0]
+        chg_state = int(data[1]) if (support & 0x01) else None
         pack_v = round(int.from_bytes(data[2:4], "big") / 64.0, 3) if (support & 0x02) else None
         pack_a = round(int.from_bytes(data[4:6], "big", signed=True) / 10.0, 2) if (support & 0x04) else None
         out.update({
             "signal": "hv_battery_system",
             "support_mask": f"0x{support:02x}",
+            "charging_state_raw": chg_state,
             "pack_voltage_v": pack_v,
             "pack_current_a": pack_a,
             "unit": "V,A",
@@ -386,7 +388,7 @@ def decode_mode01_value(pid: int, data: bytes) -> dict[str, Any]:
         raw_odo = int.from_bytes(data[:4], "big")
         out.update({"signal": "odometer", "value": raw_odo / 10.0, "unit": "km"})
     elif pid == 0xB7 and len(data) == 7:
-        # SAE J1979DA PID 0xB7: per-field support bitmask in data[0] governs temperature slots.
+        # SAE J1979DA PID 0xB7: per-field support bitmask in data[0] governs temperature slots & thermal state.
         support = data[0]
         temps = {
             name: float(data[offset] - 40) if (support & (1 << bit)) else None
@@ -398,7 +400,14 @@ def decode_mode01_value(pid: int, data: bytes) -> dict[str, Any]:
                 ("battery_coolant_c", 5, 4),
             )
         }
-        out.update({"signal": "hv_battery_temps", "support_mask": f"0x{support:02x}", "unit": "°C", **temps})
+        thermal_state = int(data[6]) if (support & 0x20) else None
+        out.update({
+            "signal": "hv_battery_temps",
+            "support_mask": f"0x{support:02x}",
+            "unit": "°C",
+            "thermal_state_raw": thermal_state,
+            **temps,
+        })
     return out
 
 

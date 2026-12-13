@@ -11,7 +11,8 @@ import time
 from .slcan_bridge import (OdderonSlcanClient, _isotp_query_id, parse_slcan_frame,
                            parse_supported_pid_bitmap)
 
-PIDS = {0x00, 0x20, 0x40, 0x60, 0x80, 0xA0, 0x0D, 0x42, 0x5B, 0x9A, 0xB7}
+PIDS = {0x00, 0x20, 0x40, 0x60, 0x80, 0xA0, 0xC0, 0x0D, 0x42, 0x5B, 0x9A, 0xB7}
+BATTERY_HEALTH_WATCHLIST = (0x5B, 0x9A, 0xB2, 0xB7, 0xB8, 0xBE, 0xBF, 0xC1)
 
 
 def decode_battery_sample(pid, payload):
@@ -29,11 +30,14 @@ def decode_battery_sample(pid, payload):
     if pid == 0x42:
         return {'ecu_supply_v': int.from_bytes(data, 'big')/1000}
     if pid == 0x9A:
-        return {'pack_voltage_v': int.from_bytes(data[2:4], 'big')/64 if data[0]&2 else None,
+        return {'charging_state_raw': data[1] if data[0]&1 else None,
+                'pack_voltage_v': int.from_bytes(data[2:4], 'big')/64 if data[0]&2 else None,
                 'pack_current_a': int.from_bytes(data[4:6], 'big', signed=True)/10 if data[0]&4 else None}
-    return {name: data[offset]-40 if data[0] & (1 << bit) else None
-            for name,offset,bit in (('cell_min_c',1,0),('cell_max_c',2,1),('cell_avg_c',3,2),
-                                    ('bus_bar_c',4,3),('battery_coolant_c',5,4))}
+    decoded = {name: data[offset]-40 if data[0] & (1 << bit) else None
+               for name,offset,bit in (('cell_min_c',1,0),('cell_max_c',2,1),('cell_avg_c',3,2),
+                                       ('bus_bar_c',4,3),('battery_coolant_c',5,4))}
+    decoded['thermal_state_raw'] = data[6] if data[0] & 0x20 else None
+    return decoded
 
 
 class BoundedClient(OdderonSlcanClient):
@@ -167,18 +171,27 @@ def capture(client, confirmation, record, clock=time.monotonic, sleep=time.sleep
     def query(pid):
         nonlocal last, count
         sleep(max(0, 1-(clock()-last)))
-        if clock() > deadline or count >= 11: raise RuntimeError('Acquisition budget exhausted')
+        if clock() > deadline or count >= 12: raise RuntimeError('Acquisition budget exhausted')
         check_status(client)
         last = clock(); count += 1
         replies = client.query(pid)
         record({'pid': f'{pid:02X}', 'payloads': {ecu: p.hex() for ecu,p in replies.items()}})
         check_status(client)
         return replies
-    for base in (0, 0x20, 0x40, 0x60, 0x80, 0xA0):
+    for base in (0, 0x20, 0x40, 0x60, 0x80, 0xA0, 0xC0):
         if base and not any(base in values for values in supported.values()): break
         for ecu, payload in query(base).items():
             if len(payload) != 6: raise RuntimeError('Malformed support bitmap')
             supported.setdefault(ecu, set()).update(parse_supported_pid_bitmap(base, payload[2:]))
+    record({
+        'supported_pids_by_ecu': {
+            ecu: [f'{p:02X}' for p in sorted(values)] for ecu, values in sorted(supported.items())
+        },
+        'advertised_battery_watchlist': {
+            f'{p:02X}': sorted(ecu for ecu, values in supported.items() if p in values)
+            for p in BATTERY_HEALTH_WATCHLIST
+        },
+    })
     result = {}
     for pid in (0x0D, 0x5B, 0x42, 0x9A, 0xB7):
         if not any(pid in values for values in supported.values()):
