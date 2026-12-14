@@ -1,0 +1,11 @@
+{
+  "vehicle": "Synthetic bench ECU fixture",
+  "model_year": 2024,
+  "replay_only": true,
+  "modules": [
+    {"name":"Simulated SRS", "tx":"741", "rx":"749", "extended":false, "probe":true, "evidence":"Synthetic fixture with arbitrary IDs; never use this profile on a vehicle."},
+    {"name":"Wrong response address", "tx":"743", "rx":"74A", "extended":false, "probe":true, "evidence":"Synthetic service rejection."},
+    {"name":"Silent module", "tx":"744", "rx":"74B", "extended":false, "probe":true, "evidence":"Synthetic silence."},
+    {"name":"Unknown module", "evidence":"Synthetic inventory row has no address."}
+  ]
+}

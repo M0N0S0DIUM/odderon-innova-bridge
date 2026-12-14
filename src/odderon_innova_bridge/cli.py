@@ -44,7 +44,6 @@ from .slcan_bridge import (
     read_obd_vin,
     run_battery_health_test,
     run_live_tui,
-    scan_all_systems_readonly,
     send_uds_command,
     set_5310_backlight,
     set_5310_view,
@@ -152,11 +151,15 @@ def build_parser() -> argparse.ArgumentParser:
     cvin.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
     cvin.add_argument("--port", help="Explicit /dev/ttyACMx path")
 
-    csa = sub.add_parser("can-scan-all", help="Full read-only All-System scan (OBD 01/03/07/0A/09 + UDS 0x19 across ECUs)")
-    csa.add_argument("--bitrate", type=int, default=500000, choices=[125000, 250000, 500000])
-    csa.add_argument("--std11", action="store_true", help="Use 11-bit standard CAN IDs (Toyota/Ford/GM/VW/etc.)")
-    csa.add_argument("--mscan", action="store_true", help="Use MS-CAN OBD-II pins 3 & 11 (default: HS-CAN pins 6 & 14)")
-    csa.add_argument("--port", help="Explicit /dev/ttyACMx path")
+    csa = sub.add_parser("can-scan-all", help="Profile-based read-only ECU inventory with explicit coverage")
+    source = csa.add_mutually_exclusive_group(required=True)
+    source.add_argument("--replay", type=Path, help="Simulated request-keyed CAN responses; no USB access")
+    source.add_argument("--confirmation", type=Path, help="Fresh stationary operator authorization JSON")
+    csa.add_argument("--profile", type=Path, help="Vehicle profile JSON (default: 2024 Accord EX-L Hybrid)")
+    csa.add_argument("--output", type=Path, required=True, help="New private JSONL evidence and inventory file")
+    csa.add_argument("--port", help="Scanner's exclusive /dev/ttyACMx path for an authorized live scan")
+    csa.add_argument("--samples", type=int, choices=range(4), default=0,
+                     help="Samples per advertised battery-related PID")
 
     cei = sub.add_parser("can-ecu-info", help="Read-only ISO 14229 UDS 0x22 ECU identity sweep (VIN, part/SW/HW numbers)")
     cei.add_argument("--dids", default="F190,F187,F189,F18C,F191,F197", help="Comma-separated 16-bit hex DIDs")
@@ -416,16 +419,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "can-scan-all":
-        _emit(
-            scan_all_systems_readonly(
-                bitrate=args.bitrate,
-                extended_29bit=not args.std11,
-                mscan=args.mscan,
-                port=args.port,
-            ),
-            args.mqtt_broker,
-            args.mqtt_topic,
-        )
+        from .diagnostics import acquire
+
+        if args.confirmation and not args.port:
+            raise SystemExit("Live diagnostic scan requires --port")
+        if args.replay and args.port:
+            raise SystemExit("Replay does not accept --port")
+        if args.mqtt_broker:
+            raise SystemExit("Diagnostic inventory may contain a VIN; use the local evidence file")
+        try:
+            result = acquire(port=args.port, confirmation_path=args.confirmation, replay_path=args.replay,
+                             output=args.output, profile_path=args.profile, samples=args.samples)
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            raise SystemExit(str(exc)) from exc
+        _emit(result, None, None)
         return 0
 
     if args.cmd == "can-ecu-info":

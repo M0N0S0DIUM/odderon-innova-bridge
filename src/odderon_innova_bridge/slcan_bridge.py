@@ -838,7 +838,29 @@ def scan_all_systems_readonly(
     mscan: bool = False,
     port: str | None = None,
 ) -> dict[str, Any]:
-    """Full strictly read-only All-System scan: OBD-II (01/03/07/0A/09) + UDS 0x19 02 8F across ECUs."""
+    """Legacy inspection-report OBD summary. Use can-scan-all for profile scans."""
+    from .diagnostic_transport import Address, transact
+    from .diagnostics import PRESENT, dtc_result
+
+    class ReportTransport:
+        def begin(self):
+            c._drain()
+
+        def send_frame(self, address, data):
+            address_text = address.label[2:]
+            prefix = "T" if address.extended else "t"
+            os.write(c.fd, f"{prefix}{address_text}8{data.hex().upper()}\r".encode("ascii"))
+            time.sleep(0.003)
+
+        def receive(self, seconds):
+            for line in c.read_lines(seconds):
+                frame = parse_slcan_frame(line)
+                if frame:
+                    yield frame
+
+        def finish(self):
+            pass
+
     with OdderonSlcanClient(port) as c:
         c.send_cmd("C")
         c.send_cmd("U1" if mscan else "U0")
@@ -847,55 +869,51 @@ def scan_all_systems_readonly(
         if "\x07" in c.send_cmd("O"):
             raise RuntimeError("Failed to open CAN1 in Read-Only OBD mode (is 12V OBD-II power ON?)")
 
-        func_id = 0x18DB33F1 if extended_29bit else 0x7DF
-        mil_resps = _isotp_query_id(c, func_id, extended_29bit, bytes([0x01, 0x01]), wait_s=0.25)
-        mil_on = any(len(p) >= 3 and bool(p[2] & 0x80) for p in mil_resps.values())
-
-        obd_dtcs: dict[str, list[dict[str, Any]]] = {}
+        functional = Address(0x18DB33F1, True) if extended_29bit else Address(0x7DF)
+        io = ReportTransport()
+        mil_resps = transact(io, functional, b"\x01\x01")
+        observed = {addr for addr, reply in mil_resps.items()
+                    if not reply.error and reply.payloads and len(reply.payloads[-1]) == 6
+                    and reply.payloads[-1][:2] == b"\x41\x01"}
+        mil_on = any(mil_resps[addr].payloads[-1][2] & 0x80 for addr in observed) if observed else None
+        obd_dtcs = {}
+        obd_results = {}
+        all_dtcs = []
         for name, svc in (("stored", 0x03), ("pending", 0x07), ("permanent", 0x0A)):
-            resps = _isotp_query_id(c, func_id, extended_29bit, bytes([svc]), wait_s=0.25)
-            codes = sorted({d for p in resps.values() for d in decode_obd_dtc_payload(p)})
-            obd_dtcs[name] = [{"code": code, "description": describe_dtc(code)} for code in codes]
+            req = bytes((svc,))
+            replies = transact(io, functional, req)
+            entries = {addr.label: dtc_result(replies.get(addr), req) for addr in observed | replies.keys()}
+            codes = set()
+            for ecu, result in entries.items():
+                if result["status"] == PRESENT:
+                    for dtc in result["dtcs"]:
+                        code = dtc["code"]
+                        codes.add(code)
+                        all_dtcs.append({"code": code, "kind": name, "ecu_id": ecu,
+                                         "description": describe_dtc(code)})
+            obd_dtcs[name] = [{"code": code, "description": describe_dtc(code)} for code in sorted(codes)]
+            obd_results[name] = entries
 
-        vin_resps = _isotp_query_id(c, func_id, extended_29bit, bytes([0x09, 0x02]), wait_s=0.35)
-        vin = next(
-            (p[3:20].decode("ascii", errors="replace").strip("\x00 ") for p in vin_resps.values() if len(p) >= 20),
-            None,
-        )
-
-        # UDS 0x19 0x02 0x8F sweep across functional + OEM physical module addresses
-        uds_req = bytes([0x19, 0x02, 0x8F])
-        uds_modules: dict[str, list[dict[str, Any]]] = {}
-        for ecu, payload in _isotp_query_id(c, func_id, extended_29bit, uds_req, wait_s=0.20).items():
-            uds_modules[ecu] = decode_uds19_dtc_payload(payload)
-
-        phys_ids = (
-            [0x18DA00F1 | (m << 8) for m in (0x10, 0x11, 0x15, 0x18, 0x28, 0x30, 0x40, 0x50, 0x60, 0x62, 0x70, 0x80, 0xB0, 0xC0, 0xE0, 0xF0)]
-            if extended_29bit
-            else [0x7E0, 0x7E1, 0x7E2, 0x7E3, 0x7E4, 0x7E5, 0x7E6, 0x7E7, 0x720, 0x726, 0x730, 0x737, 0x760, 0x7B0, 0x7C0, 0x7D0]
-        )
-        for tx_id in phys_ids:
-            for ecu, payload in _isotp_query_id(c, tx_id, extended_29bit, uds_req, wait_s=0.06).items():
-                uds_modules[ecu] = decode_uds19_dtc_payload(payload)
-
-        # Restore HS-CAN default cleanly before exit
+        vin_resps = transact(io, functional, b"\x09\x02")
+        vin = next((p[3:].decode("ascii") for reply in vin_resps.values() if not reply.error
+                    for p in reply.payloads if len(p) == 20 and p[:3] == b"\x49\x02\x01"
+                    and p[3:].isalnum()), None)
         if mscan:
             c.send_cmd("C")
             c.send_cmd("U0")
-
         return {
             "port": c.port,
-            "mode": "all_system_readonly",
+            "mode": "obd_inspection_readonly",
+            "coverage": "emissions",
             "bus": "mscan_p3_11" if mscan else "hscan_p6_14",
             "bitrate": bitrate,
             "extended_29bit": extended_29bit,
             "vin": vin,
             "mil_on": mil_on,
             "obd_dtcs": obd_dtcs,
-            "uds_module_count": len(uds_modules),
-            "uds_modules": uds_modules,
+            "obd_results": obd_results,
+            "all_dtcs": all_dtcs,
         }
-
 
 def read_ecu_info_uds22(
     dids: list[int] | None = None,
@@ -1539,9 +1557,9 @@ def render_inspection_markdown(report: dict[str, Any]) -> str:
     # 1. DTC Summary
     scan = report.get("all_systems", {})
     dtcs = scan.get("all_dtcs", [])
-    lines.append("## 1. All-System Fault Codes (OBD-II + UDS)")
+    lines.append("## 1. DTCs from responding ECUs")
     if not dtcs:
-        lines.append("No stored, pending, permanent, or module UDS fault codes detected.")
+        lines.append("No DTCs listed. Coverage depends on which diagnostic requests returned a valid response.")
     else:
         lines.append("| Code | Type | Module / ECU | Description |")
         lines.append("| --- | --- | --- | --- |")

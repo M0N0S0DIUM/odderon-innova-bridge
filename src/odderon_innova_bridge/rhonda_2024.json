@@ -1,0 +1,27 @@
+{
+  "vehicle": "Honda Accord EX-L Hybrid (US)",
+  "model_year": 2024,
+  "identity_dids": ["F181", "F187", "F189", "F197", "F112"],
+  "modules": [
+    {"name": "Powertrain / emissions endpoint", "tx": "18DA10F1", "rx": "18DAF110", "extended": true, "probe": true, "evidence": "Local evidence/5310_car_periph_snapshot.json and docs/STM32F427_HARDWARE_MAP.md establish the physical CAN pair for OBD; UDS services remain to be qualified."},
+    {"name": "SRS", "evidence": "2024 EX-L Hybrid service index documents SRS diagnosis, including B-code families. DLC route and on-wire diagnostic format are unverified."},
+    {"name": "Occupant detection / front passenger weight", "evidence": "Honda SRS documentation describes occupant detection. Independent ECU addressing and fitment are unverified."},
+    {"name": "ABS / VSA", "evidence": "2024 EX-L Hybrid service index documents VSA diagnosis. DLC addresses unverified."},
+    {"name": "EPS", "evidence": "2024 EX-L Hybrid service index documents EPS diagnosis. DLC addresses unverified."},
+    {"name": "Body control module", "evidence": "2024 EX-L Hybrid service index documents BCM diagnosis. DLC addresses unverified."},
+    {"name": "Door multiplex control", "evidence": "2024 EX-L Hybrid service index documents door multiplex diagnosis. DLC addresses unverified."},
+    {"name": "Keyless access / immobilizer", "evidence": "2024 EX-L Hybrid service index documents the system; independent DLC addressing and scope are unverified."},
+    {"name": "HVAC", "evidence": "2024 EX-L Hybrid service index documents HVAC diagnosis. DLC addresses unverified."},
+    {"name": "CAN gateway", "evidence": "Honda service bulletin 23-043 and 2023–25 Tech Line article document CGW and i-HDS; neither supplies the Rhonda DLC address."},
+    {"name": "Gauge control / instrument cluster", "tx": "18DA60F1", "rx": "18DAF160", "extended": true, "evidence": "2024 EX-L Hybrid service index documents gauge diagnosis; opendbc Honda query configuration names DA60 as meter, and OBDb lists 2024 DA60 DID 7029 as fuel level. Rhonda DLC route and payload unverified."},
+    {"name": "Forward radar", "tx": "18DAB0F1", "rx": "18DAF1B0", "extended": true, "evidence": "commaai/opendbc Accord 11G firmware fingerprint query target; response ID derived from normal-fixed addressing. DLC route unverified."},
+    {"name": "Forward camera", "tx": "18DAB5F1", "rx": "18DAF1B5", "extended": true, "evidence": "commaai/opendbc Accord 11G firmware fingerprint query target; response ID derived from normal-fixed addressing. DLC route unverified."},
+    {"name": "Blind spot information", "evidence": "2024 EX-L Hybrid service index documents BSI. Side-specific fitment, routing and addresses unverified."},
+    {"name": "Acoustic vehicle alerting", "evidence": "2024 EX-L Hybrid service index documents AVAS. Separate DLC addressing unverified."},
+    {"name": "HV battery control / BMS", "tx": "18DA01F1", "rx": "18DAF101", "extended": true, "evidence": "Honda 2023–25 ERG identifies HV battery ECU. Honda Europe e:HEV and OBDb 2024 SOC reply evidence make source 01 a candidate; Rhonda physical endpoint unverified."},
+    {"name": "Hybrid motor / generator control", "evidence": "2024 service index documents hybrid powertrain systems. Independent DLC endpoints and distribution of control functions are unverified."},
+    {"name": "Inverter / power control unit", "evidence": "Honda 2023–25 Accord Hybrid emergency response guide identifies the power control unit. Independent DLC endpoint is unverified."},
+    {"name": "Audio / infotainment", "evidence": "Honda NHTSA Tech Line article MC-11021951 describes the audio unit and CGW. DLC diagnostics unverified."},
+    {"name": "Unidentified emissions responder 07", "tx": "18DA07F1", "rx": "18DAF107", "extended": true, "evidence": "OBDb 2024 SOC replies include source 07; physical pairing and module identity remain unverified."}
+  ]
+}
