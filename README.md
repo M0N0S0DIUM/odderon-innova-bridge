@@ -25,7 +25,7 @@ Verified live on a **2024 Honda Accord Hybrid** (6 responding ECUs over 29-bit 5
 | Layer | Implementation | Highlights |
 | --- | --- | --- |
 | **Sector-0 USB-C Recovery Bootloader** | `firmware/stm32f427_usb_bootloader/` (`0x08000000`) | 3.8 KB bare-metal `USB_OTG_HS` (`PB14/PB15`) CDC-ACM (`1209:0D5B`), pre-erase 48 KB size/vector validation + CRC32-verified OTA flashing in ~0.5s via `tools/usb_boot_flash.py`; holding any front button (`PF1..PF6`) at USB plug-in forces recovery mode (cold boot checks app vector bounds, not a persisted CRC). |
-| **Clean-Room Odderon CAN/OBD-II/UDS App (`v1.0`)** | `firmware/stm32f427_odderon_can/` (`0x08004000`, 37 KB) | USB-C Lawicel SLCAN (`1209:0D53`), verified `CARMD 52-1001-L` HS-CAN (pins 6/14) & MS-CAN (pins 3/11) mux driver, auto-protocol detection (`500k`/`250k`/`125k` x `11b`/`29b`), All-System ISO-TP Mode `01/02/03/07/09/0A` + UDS `0x19` multi-module DTC scanner + UDS `0x22` ReadDID, 896 KB Bank-2 Flash standalone black-box logger (~16 hr @ 1 Hz), live 0-30/0-60 MPH timer, 12V battery health tracker, I/M emissions readiness, 2-step physical-confirmed Service Menu, Stealth screen-off mode, Hybrid bezel LEDs + thermal/12V watchdog, all 9 buttons, and magnetic buzzer (`PF13`). |
+| **Clean-Room Odderon CAN/OBD-II/UDS App (`v1.0`)** | `firmware/stm32f427_odderon_can/` (`0x08004000`, 48 KiB slot) | USB-C Lawicel SLCAN (`1209:0D53`), verified `CARMD 52-1001-L` HS-CAN (pins 6/14) and experimental MS-CAN (pins 3/11) mux, auto-protocol detection (`500k`/`250k`/`125k` x `11b`/`29b`), ISO-TP Mode `01/02/03/07/09/0A` + UDS `0x19` DTC scan of observed responders + UDS `0x22` ReadDID, 896 KB Bank-2 Flash standalone black-box logger (~16 hr @ 1 Hz), live 0-30/0-60 MPH timer, 12V battery health tracker, I/M emissions readiness, 2-step physical-confirmed Service Menu, Stealth screen-off mode, Hybrid bezel LEDs + thermal/12V watchdog, all 9 buttons, and magnetic buzzer (`PF13`). |
 | **Wireless Wi-Fi & BLE ELM327 (`ESP32-WROOM-32D`)** | `firmware/stm32f427_odderon_can/esp32.c` | Standard **`ELM327 v1.5`** (with `ATSH` custom ECU headers) over **Wi-Fi SoftAP (`Odderon-5310` / `odderon5310`, TCP `192.168.4.1:35000`)** AND **Bluetooth LE (`Odderon5310`, GATT `0xFFE0` / `0xFFE4` Notify / `0xFFE9` Write)**. Strictly `READ-ONLY` by default; unlocks full UDS/Mode `04` when physically unlocked on the 5310. |
 | **Built-in 320x240 TFT LCD UI** | `firmware/stm32f427_odderon_can/lcd.c` | 9 live views over 8-bit `FMC_NE3` (`MADCTL=0xA0`, RGB565): **2x4 Tools Menu** (`M`), **Cluster** (`LD`), **Graph + 0-60 + 12V Health** (`LD` again), **Monitor**, **Service**, **DTCs** (`FF/DTC`), **I/M Readiness & Fuel Trims** (`FF/DTC` again), **Wireless** (`S`, press again for Stealth screen-off), and **Black-Box Logger**. |
 | **Host CLI, Live TUI, SocketCAN & MQTT Bridge** | `src/odderon_innova_bridge/` | `can-status`, `can-obd`, `can-stream`, `can-live-tui`, `can-discover-pids`, `can-dtcs`, `can-readiness`, `can-freeze-frame`, `can-battery-test`, `can-vin`, `can-scan-all`, `can-ecu-info`, `can-uds`, `can-sniff`, `can-view`, `can-blackbox`, `can-backlight`, plus native Linux `slcand` SocketCAN. |
@@ -71,10 +71,10 @@ cd ~/Projects/odderon-innova-bridge
 # Passive hardware Listen-Only raw CAN sniff (SILM=1, physically cannot transmit)
 .venv/bin/innova-bridge can-sniff --duration 5
 
-# Full All-System read-only scan (OBD-II 01/03/07/0A/09 + UDS 0x19 across ABS/SRS/BCM/EPS/ADAS/PCM + descriptions)
-.venv/bin/innova-bridge can-scan-all
-.venv/bin/innova-bridge can-scan-all --std11                  # Toyota/Ford/GM/VW/Subaru 11-bit cars
-.venv/bin/innova-bridge can-scan-all --std11 --mscan --bitrate 125000  # Ford/Mazda MS-CAN pins 3 & 11
+# Replay the synthetic SRS regression with no device access
+.venv/bin/innova-bridge can-scan-all --profile tests/fixtures/srs_profile.json \
+  --replay tests/fixtures/srs_replay.json --output /tmp/srs-replay.jsonl
+# For Rhonda profile, coverage, and commissioning see docs/RHONDA-DIAGNOSTICS.md.
 
 # Read MIL + Stored (03), Pending (07), and Permanent (0A) DTCs (ISO-TP multi-frame)
 .venv/bin/innova-bridge can-dtcs
@@ -133,6 +133,7 @@ make flash
 ## Documentation & Preserved Evidence
 
 - [docs/USER_MANUAL.md](docs/USER_MANUAL.md) — Complete printable User Manual covering all 9 buttons, all 7 TFT views, LED meanings, BLE/Wi-Fi ELM327 setup, safety interlocks, CLI commands, and USB-C recovery.
+- [Rhonda diagnostics and commissioning](docs/RHONDA-DIAGNOSTICS.md)
 - [docs/STM32F427_HARDWARE_MAP.md](docs/STM32F427_HARDWARE_MAP.md) — Complete verified PCB `3100RS_3150RS_5310_5410_5034_REVC` hardware map (`STM32F427ZIT6`, `CARMD 52-1001-L` SPI1 pin-mux, `CAN1`, `USB_OTG_HS`, `FMC_NE3` TFT LCD, `ESP32-WROOM-32D`).
 - [evidence/accord_live_can_obd.json](evidence/accord_live_can_obd.json) — Live 2024 Honda Accord 6-ECU OBD-II telemetry captured through Odderon 5310 `v0.4`.
 - [evidence/5310_car_periph_snapshot.json](evidence/5310_car_periph_snapshot.json) — Live stock in-car peripheral register snapshot via SWD.

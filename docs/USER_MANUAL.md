@@ -21,7 +21,7 @@
 | :--- | :--- | :--- | :--- |
 | **`M`** | Middle-Right | **2x4 Tools Menu** (`TOOLS`) | Press again to return to your previous screen (also aborts an active DTC scan) |
 | **`LD`** | Bottom-Right | **Cluster** (`1/8`) | Press again to toggle **Graph / 0-60 Timer / 12V Health** (`2/8`) |
-| **`FF/DTC`** | Bottom-Left | **All-System DTC Scan** (`3/8`) | Press again to toggle **Smog I/M Readiness & Fuel Trims** (`4/8`) |
+| **`FF/DTC`** | Bottom-Left | **DTC Scan** (`3/8`) | Press again to toggle **Smog I/M Readiness & Fuel Trims** (`4/8`) |
 | **`S`** | Middle-Left | **Wireless Status** (`6/8`) | Press **`S`** (or **`ENTER`**) again on Wireless to enter **Stealth Mode** (true hardware backlight OFF via `PF7=0`; any button wakes cleanly) |
 | **`LINK`** | Top-Right | **Toggle Wi-Fi + BLE Radio** | Powers the ESP32 wireless bridge ON/OFF cleanly |
 | **`UP` / `DOWN`** | Top / Bottom Center | Navigate / Page (`1/8`..`8/8`) | Moves cursor in **Tools Menu** & **Pro Service** (with hold-to-repeat), switches live **Graph** channel, scrolls **DTC** list (pages seamlessly at list ends or when `<= 4` codes), or cycles tools |
@@ -51,7 +51,7 @@
 - **`TOOLS` (View 7 — `M` Button):** Visual 2x4 tile launcher with live badges (`FAULTS FOUND!`, `BLE CONNECTED`, `REC ACTIVE`, `PRO UNLOCKED!`).
 1. **`1/8 CLUSTER` (View 0):** 6 live cards — **Speed**, **HV Battery SOC (%) + bar**, **Engine RPM / EV Mode**, **Fuel Tank (%) + bar**, **Coolant Temp**, and **12V Bus Voltage + DC-DC status**. Press `ENTER` to toggle **Imperial (MPH/°F)** <-> **Metric (KM/H/°C)** across Cluster, Graph, and Readiness.
 2. **`2/8 GRAPH / 0-60` (View 5):** 70-sample real-time scrolling oscilloscope (`UP`/`DOWN` switches Speed, RPM, HV SOC, 12V Bus, Throttle, Coolant), automatic **0-30 / 0-60 MPH launch timer** (arms automatically at `0 MPH`), peak speed & best run tracker, and **12V Battery Min/Max Health**.
-3. **`3/8 ALL DTCS` (View 2):** All-System fault scanner combining SAE J1979 Modes `03` (Stored), `07` (Pending), `0A` (Permanent) AND ISO 14229 UDS `0x19` across powertrain + ABS/VSA, SRS/Airbag, EPS, BCM, Gauge, ADAS, and Hybrid modules. Displays **on-device offline SAE + Honda/Acura/Hybrid descriptions** directly on the LCD (no laptop or phone required). Press `ERASE` -> `ENTER` to clear codes (parked only).
+3. **DTC scan (View 2).** Reads SAE J1979 stored, pending, and permanent emissions DTCs, then tries UDS on physically addressed endpoints derived from observed OBD replies. The screen distinguishes no DTC reply from zero DTCs reported and shows the limited coverage. Refer to the [Rhonda diagnostic audit](RHONDA-DIAGNOSTICS.md) for the module inventory and SRS coverage.
 4. **`4/8 SMOG READY` (View 6):** Color-coded 8-monitor I/M emissions grid (`MISFIRE`, `FUEL`, `COMP`, `CATALYST`, `EVAP`, `O2 SNS`, `O2 HTR`, `EGR/VVT` as `RDY` / `INC` / `N/A`) with overall `SMOG READY` verdict, plus live **Engine Load**, **STFT**, **LTFT**, and **Intake Air Temp**.
 5. **`5/8 CAN MON` (View 1):** Live CAN1 status, bitrate (`500k`/`250k`/`125k`), active U6 pin-mux (`HS P6/14` or `MS P3/11`), U6 ASIC health (`0x0A`), RX/TX/Blocked frame counts, CAN Error Status Register (`ESR`), and live last CAN frame. Press `ENTER` to zero counters.
 6. **`6/8 WIRELESS` (View 3):** Live status for the onboard `ESP32-WROOM-32D` dual Wi-Fi (`Odderon-5310` / `192.168.4.1:35000`) + BLE (`Odderon5310`) `ELM327 v1.5` bridge. Press `S` or `ENTER` for **Stealth Mode** (shuts off the physical `PF7` backlight while keeping BLE, Wi-Fi, and Black-Box recording active).
@@ -87,8 +87,9 @@ innova-bridge can-stream --interval 0.5 --jsonl captures/drive.jsonl
 innova-bridge --mqtt-broker 127.0.0.1 can-stream
 innova-bridge can-live-tui
 
-# Diagnostics: All-System DTCs, Mode 06 Misfires, Smog Readiness, Freeze Frame, Reports, Offline Lookup
-innova-bridge can-scan-all                 # Add --std11 for 11-bit cars, --mscan --bitrate 125000 for MS-CAN
+# Diagnostics, replay, and the local evidence file
+innova-bridge can-scan-all --profile tests/fixtures/srs_profile.json \
+  --replay tests/fixtures/srs_replay.json --output /tmp/srs-replay.jsonl
 innova-bridge can-misfires                 # Mode 06 per-cylinder misfire counts
 innova-bridge can-readiness                # Full I/M smog monitors + distance since clear
 innova-bridge can-freeze-frame             # Mode 02 snapshot from fault trigger
