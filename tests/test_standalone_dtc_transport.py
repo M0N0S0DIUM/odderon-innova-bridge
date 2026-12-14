@@ -1,92 +1,98 @@
-"""Execute the firmware receiver against a deterministic mock CAN FIFO."""
+"""Compile and execute the production embedded ISO-TP and DTC core on a native host."""
 from pathlib import Path
 import shutil
 import subprocess
-
-from test_diagnostic_hold import function
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+FIRMWARE = ROOT / "firmware/stm32f427_odderon_can"
 
 
-def test_standalone_interleaves_responses_and_rejects_truncation(tmp_path):
-    firmware = ROOT / "firmware/stm32f427_odderon_can"
-    source = (firmware / "main.c").read_text()
-    typedef_start = source.index("typedef struct {", source.index("static uint32_t isotp_fc_id_for_reply"))
-    typedef_end = source.index("} obd_resp_t;", typedef_start) + len("} obd_resp_t;")
-    harness = r'''
+def test_standalone_transport_and_dtc_contract(tmp_path):
+    header = tmp_path / "diagnostic_contract.generated.h"
+    subprocess.run([sys.executable, str(ROOT / "tools/generate_diagnostic_contract.py"),
+                    "--output", str(header)], check=True)
+    harness = tmp_path / "receiver.c"
+    harness.write_text(r'''
 #include <assert.h>
-#include <stdint.h>
-#include "lcd.h"
-static dtc_state_t g_dtcs;
-static int g_diagnostic_hold;
-static uint32_t g_ms, g_tx_frames, g_rx_frames, CAN1_RF0R;
-static uint32_t CAN1_RI0R, CAN1_RDT0R, CAN1_RDL0R, CAN1_RDH0R;
-static struct { uint32_t IDR; } gpio = { 1 };
-#define GPIOG (&gpio)
-static int is_std_diag_can_id(uint32_t id, int ext) { return id && ext; }
-static int is_allowed_readonly_payload(const uint8_t *p, uint8_t n) { return p && n; }
-static int is_pro_write_active(void) { return 0; }
-static void snoop_obd_mode01(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
-    (void)id; (void)ext; (void)dlc; (void)d;
-}
-static int can1_tx_raw(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
-    assert(ext && dlc == 8U);
-    if (d[0] == 0x30U) assert(id == 0x18DA10F1U || id == 0x18DA11F1U);
-    else assert(id == 0x18DB33F1U && d[1] == 0x03U);
-    return 1;
+#include "diagnostic_rx.h"
+
+static diag_rx_t rx;
+static const uint8_t request[] = {0x19, 2, 255};
+static int feed(uint32_t id, uint32_t now, const uint8_t *frame, uint8_t size) {
+    return diag_rx_on_frame(&rx, id, 0, frame, size, now, request, sizeof(request));
 }
 
-void usb_cdc_poll(void) {
-    g_ms++;
-    CAN1_RF0R = 1U;
-    CAN1_RDT0R = 8U;
-    CAN1_RDH0R = 0x02030103U;
-    switch (g_ms) {
-    case 1:
-        CAN1_RI0R = (0x18DAF110U << 3) | 4U;
-        CAN1_RDL0R = 0x03430810U;
-        break;
-    case 2:
-        CAN1_RI0R = (0x18DAF111U << 3) | 4U;
-        CAN1_RDL0R = 0x03430810U;
-        break;
-    case 3:
-        CAN1_RI0R = (0x18DAF110U << 3) | 4U;
-        CAN1_RDL0R = 0x00030321U;
-        CAN1_RDT0R = 3U;
-        break;
-    case 4:
-        CAN1_RI0R = (0x18DAF111U << 3) | 4U;
-        CAN1_RDL0R = 0x00040321U;
-        CAN1_RDT0R = 2U;  /* Final record would be fabricated if DLC were ignored. */
-        break;
-    case 5:
-        CAN1_RI0R = (0x18DAA110U << 3) | 4U; /* Wrong tester address. */
-        CAN1_RDL0R = 0x00004302U;
-        break;
-    default:
-        CAN1_RF0R = 0U;
-        break;
-    }
-}
-''' + source[typedef_start:typedef_end] + "\n" + "\n".join(
-        function(source, name) for name in ("is_allowed_pro_payload", "isotp_fc_id_for_reply", "obd_query_id_sync")
-    ) + r'''
 int main(void) {
-    g_dtcs.scanning = 1;
-    const uint8_t request = 3;
-    obd_resp_t out[4];
-    int n = obd_query_id_sync(0x18DB33F1U, 1, &request, 1, out, 4, 20);
-    assert(n == 1);
-    assert(g_tx_frames == 3 && g_rx_frames == 5);
-    assert(out[0].ecu_id == 0x18DAF110U);
-    assert(out[0].len == 8 && out[0].payload[7] == 3);
+    uint8_t pending[] = {3, 0x7F, 0x19, 0x78};
+    uint8_t unsupported[] = {3, 0x7F, 0x19, 0x12};
+    uint8_t restricted[] = {3, 0x7F, 0x19, 0x33};
+    uint8_t rejected[] = {3, 0x7F, 0x19, 0x22};
+    uint8_t first[] = {0x10, 0x0B, 0x59, 2, 0x2B, 0x80, 1, 0x13};
+    uint8_t final[] = {0x21, 0x29, 0x80, 2, 1, 0x20};
+    uint8_t empty[] = {3, 0x59, 2, 255};
+    uint8_t invalid_echo[] = {3, 0x59, 0x0A, 255};
+
+    const diag_route_t srs_route = {0x741, 0x749, 0};
+    assert(diag_route_fc(&srs_route, 0x749, 0) == 0x741);
+    assert(diag_route_fc(&srs_route, 0x74A, 0) == 0);
+    assert(diag_route_fc(&srs_route, 0x749, 1) == 0);
+    assert(diag_functional_tx(0x749, 0) == 0);
+    assert(diag_functional_tx(0x7E8, 0) == 0x7E0);
+    assert(diag_functional_tx(0x18DAF110U, 1) == 0x18DA10F1U);
+    assert(diag_functional_tx(0x18DAA110U, 1) == 0);
+    diag_rx_begin(&rx, 0, 0, DIAG_P2_MS);
+    assert(!feed(0x749, 20, invalid_echo, sizeof(invalid_echo)) && rx.used == 0);
+    assert(!diag_rx_on_frame(&rx, 0x749, 1, pending, sizeof(pending), 21, request, 3));
+    assert(rx.used == 0);
+    assert(!feed(0x749, 40, pending, sizeof(pending)));
+    assert(feed(0x74A, 70, first, sizeof(first)));
+    assert(!feed(0x74B, 80, unsupported, sizeof(unsupported)));
+    assert(!feed(0x74C, 90, restricted, sizeof(restricted)));
+    assert(!feed(0x74D, 91, rejected, sizeof(rejected)));
+    assert(!feed(0x74A, 100, final, 3));  /* DLC too short */
+    assert(diag_rx_wait(&rx, 600, 0));    /* Only 0x749 is waiting for P2* */
+    assert(feed(0x749, 650, first, sizeof(first)));
+    assert(!feed(0x749, 800, final, sizeof(final)));
+    assert(!diag_rx_wait(&rx, 801, 0));
+    assert(rx.peer[0].status == DIAG_RESPONDED && rx.peer[0].received == 11);
+    const uint8_t *p = rx.peer[0].data;
+    assert(p[3] == 0x80 && p[4] == 1 && p[5] == 0x13 && p[10] == 0x20);
+    assert(diag_classify_dtcs(p, 11, 0x19, 255) == DIAG_RESPONDED_DTCS_PRESENT);
+    assert(diag_classify_dtcs(p, 11, 0x19, 0x8F) == DIAG_COMMUNICATION_ERROR);
+    assert(rx.peer[1].status == DIAG_COMMUNICATION_ERROR);
+    assert(rx.peer[2].status == DIAG_SERVICE_UNSUPPORTED);
+    assert(rx.peer[3].status == DIAG_ACCESS_RESTRICTED);
+    assert(rx.peer[4].status == DIAG_REQUEST_REJECTED);
+    assert(diag_classify_dtcs(empty + 1, 3, 0x19, 255) == DIAG_RESPONDED_NO_DTCS);
+    assert(diag_classify_dtcs(unsupported + 1, 3, 0x19, 255) == DIAG_COMMUNICATION_ERROR);
+
+    diag_rx_begin(&rx, 0, 0, DIAG_P2_MS);
+    assert(!feed(0x749, 40, pending, sizeof(pending)));
+    assert(!diag_rx_wait(&rx, 40 + DIAG_P2_STAR_MS, 1));
+    assert(rx.peer[0].status == DIAG_RESPONSE_TIMEOUT);
+
+    uint8_t oversized[] = {0x12, 0x01, 0x59, 2, 255, 0x80, 1, 0x13};
+    diag_rx_begin(&rx, 0, 0, DIAG_P2_MS);
+    assert(!feed(0x749, 40, oversized, sizeof(oversized)));
+    assert(rx.peer[0].status == DIAG_COMMUNICATION_ERROR);
+
+    uint8_t long_first[] = {0x10, 126, 0x59, 2, 255, 1, 1, 1};
+    uint8_t cf[] = {0, 1, 2, 3, 4, 5, 6, 7};
+    diag_rx_begin(&rx, 0, 0, DIAG_P2_MS);
+    assert(feed(0x749, 20, long_first, sizeof(long_first)));
+    uint8_t blocks = 0;
+    for (uint8_t i = 1; i <= 18; i++) {
+        cf[0] = 0x20U | (i & 15U);
+        blocks += feed(0x749, 20 + 6 * i, cf, sizeof(cf));
+    }
+    assert(rx.peer[0].length == 126 && rx.peer[0].received == 126);
+    assert(blocks == 2 && rx.peer[0].status == DIAG_RESPONDED);
     return 0;
 }
-'''
-    source_path = tmp_path / "receiver.c"
-    source_path.write_text(harness)
+''')
     executable = tmp_path / "receiver"
     subprocess.run([shutil.which("cc"), "-std=c99", "-Wall", "-Wextra", "-Werror",
-                    "-I", str(firmware), str(source_path), "-o", str(executable)], check=True)
+                    "-I", str(tmp_path), "-I", str(FIRMWARE), str(harness),
+                    str(FIRMWARE / "diagnostic_rx.c"), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

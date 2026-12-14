@@ -13,3 +13,6 @@ SECTIONS {
   .data : AT(_etext) { _sdata = .; *(.data*) . = ALIGN(4); _edata = .; } > RAM
   .bss  : { _sbss = .; *(.bss*) *(COMMON) . = ALIGN(4); _ebss = .; } > RAM
 }
+
+ASSERT(LOADADDR(.data) + SIZEOF(.data) <= ORIGIN(FLASH) + LENGTH(FLASH), "Application load image exceeds recovery slot")
+ASSERT(_ebss + 0x1000 <= _estack, "Application leaves less than 4 KiB of stack space")

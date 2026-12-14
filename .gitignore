@@ -13,3 +13,5 @@ evidence/refs/*.pkg
 *.log
 *.elf
 *.bin
+/firmware/stm32f427_odderon_can/diagnostic_contract.generated.h
+/firmware/stm32f427_odderon_can/odderon_5310_can_app.map

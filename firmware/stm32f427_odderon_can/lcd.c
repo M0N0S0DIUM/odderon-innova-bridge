@@ -74,6 +74,7 @@ static uint32_t g_c_cool  = 0xFFFFFFFFUL;
 static uint32_t g_c_vbus  = 0xFFFFFFFFUL;
 static uint32_t g_c_foot  = 0xFFFFFFFFUL;
 static uint32_t g_c_dtc   = 0xFFFFFFFFUL;
+static uint32_t g_c_dtc_counts, g_c_dtc_generation;
 static uint32_t g_c_wifi  = 0xFFFFFFFFUL;
 static uint32_t g_c_svc   = 0xFFFFFFFFUL;
 static uint32_t g_c_graph = 0xFFFFFFFFUL;
@@ -664,261 +665,263 @@ static uint16_t dtc_code_to_u16(const char *s) {
 }
 
 /* On-device offline SAE J2012 + Honda/Acura/Hybrid/ABS/SRS/CAN descriptions (<=28 chars) */
-static const dtc_desc_t DTC_DB[] = {
-    /* Powertrain: Cam/Fuel/Air/O2/Coolant/Throttle */
-    { 0x0010, "INTAKE CAM ACTUATOR B1" },
-    { 0x0011, "INTAKE CAM OVER-ADVANCED" },
-    { 0x0012, "INTAKE CAM OVER-RETARDED" },
-    { 0x0014, "EXHAUST CAM OVER-ADVANCED" },
-    { 0x0016, "CRANK/CAM CORREL B1 SEN A" },
-    { 0x0017, "CRANK/CAM CORREL B1 SEN B" },
-    { 0x0030, "HO2S HEATER CTRL B1S1" },
-    { 0x0031, "HO2S HEATER LOW B1S1" },
-    { 0x0032, "HO2S HEATER HIGH B1S1" },
-    { 0x0036, "HO2S HEATER CTRL B1S2" },
-    { 0x0037, "HO2S HEATER LOW B1S2" },
-    { 0x0038, "HO2S HEATER HIGH B1S2" },
-    { 0x0087, "FUEL RAIL PRESS TOO LOW" },
-    { 0x0088, "FUEL RAIL PRESS TOO HIGH" },
-    { 0x0100, "MAF SENSOR CIRCUIT" },
-    { 0x0101, "MAF SENSOR RANGE/PERF" },
-    { 0x0102, "MAF SENSOR LOW INPUT" },
-    { 0x0103, "MAF SENSOR HIGH INPUT" },
-    { 0x0106, "MAP SENSOR RANGE/PERF" },
-    { 0x0107, "MAP SENSOR CIRCUIT LOW" },
-    { 0x0108, "MAP SENSOR CIRCUIT HIGH" },
-    { 0x0112, "INTAKE AIR TEMP LOW" },
-    { 0x0113, "INTAKE AIR TEMP HIGH" },
-    { 0x0115, "COOLANT TEMP CIRCUIT" },
-    { 0x0116, "COOLANT TEMP RANGE/PERF" },
-    { 0x0117, "COOLANT TEMP CIRCUIT LOW" },
-    { 0x0118, "COOLANT TEMP CIRCUIT HIGH" },
-    { 0x0121, "TPS SENSOR A RANGE/PERF" },
-    { 0x0122, "TPS SENSOR A CIRCUIT LOW" },
-    { 0x0123, "TPS SENSOR A CIRCUIT HIGH" },
-    { 0x0128, "COOLANT THERMOSTAT STUCK" },
-    { 0x0130, "O2 SENSOR CIRCUIT B1S1" },
-    { 0x0131, "O2 SENSOR LOW VOLT B1S1" },
-    { 0x0132, "O2 SENSOR HIGH VOLT B1S1" },
-    { 0x0133, "O2 SENSOR SLOW RESP B1S1" },
-    { 0x0134, "O2 SENSOR NO ACTIV B1S1" },
-    { 0x0135, "O2 HEATER CIRCUIT B1S1" },
-    { 0x0137, "O2 SENSOR LOW VOLT B1S2" },
-    { 0x0138, "O2 SENSOR HIGH VOLT B1S2" },
-    { 0x0139, "O2 SENSOR SLOW RESP B1S2" },
-    { 0x0141, "O2 HEATER CIRCUIT B1S2" },
-    { 0x0171, "SYSTEM TOO LEAN (BANK 1)" },
-    { 0x0172, "SYSTEM TOO RICH (BANK 1)" },
-    { 0x0174, "SYSTEM TOO LEAN (BANK 2)" },
-    { 0x0175, "SYSTEM TOO RICH (BANK 2)" },
-    { 0x0191, "FUEL RAIL PRESS RANGE" },
-    { 0x0201, "INJECTOR CKT CYL 1" },
-    { 0x0202, "INJECTOR CKT CYL 2" },
-    { 0x0203, "INJECTOR CKT CYL 3" },
-    { 0x0204, "INJECTOR CKT CYL 4" },
-    { 0x0205, "INJECTOR CKT CYL 5" },
-    { 0x0206, "INJECTOR CKT CYL 6" },
-    { 0x0217, "ENGINE COOLANT OVERTEMP" },
-    { 0x0299, "TURBO UNDERBOOST COND" },
-    /* Misfire / Ignition / Crank / Cam */
-    { 0x0300, "RANDOM/MULTI MISFIRE" },
-    { 0x0301, "CYL 1 MISFIRE DETECTED" },
-    { 0x0302, "CYL 2 MISFIRE DETECTED" },
-    { 0x0303, "CYL 3 MISFIRE DETECTED" },
-    { 0x0304, "CYL 4 MISFIRE DETECTED" },
-    { 0x0305, "CYL 5 MISFIRE DETECTED" },
-    { 0x0306, "CYL 6 MISFIRE DETECTED" },
-    { 0x0307, "CYL 7 MISFIRE DETECTED" },
-    { 0x0308, "CYL 8 MISFIRE DETECTED" },
-    { 0x0325, "KNOCK SENSOR 1 CKT B1" },
-    { 0x0335, "CRANKSHAFT POS SENSOR A" },
-    { 0x0339, "CRANK SENSOR INTERMIT" },
-    { 0x0340, "CAMSHAFT POS SENSOR A" },
-    { 0x0341, "CAMSHAFT POS RANGE/PERF" },
-    { 0x0351, "IGNITION COIL A CKT" },
-    { 0x0352, "IGNITION COIL B CKT" },
-    { 0x0353, "IGNITION COIL C CKT" },
-    { 0x0354, "IGNITION COIL D CKT" },
-    /* Emissions / Cat / EVAP / EGR */
-    { 0x0401, "EGR FLOW INSUFFICIENT" },
-    { 0x0402, "EGR FLOW EXCESSIVE" },
-    { 0x0404, "EGR CONTROL RANGE/PERF" },
-    { 0x0420, "CAT EFFICIENCY LOW (B1)" },
-    { 0x0430, "CAT EFFICIENCY LOW (B2)" },
-    { 0x0440, "EVAP SYSTEM MALFUNCTION" },
-    { 0x0441, "EVAP INCORRECT PURGE" },
-    { 0x0442, "EVAP SMALL LEAK DETECT" },
-    { 0x0443, "EVAP PURGE VALVE CKT" },
-    { 0x0446, "EVAP VENT CONTROL CKT" },
-    { 0x0451, "EVAP PRESS SENSOR RANGE" },
-    { 0x0452, "EVAP PRESS SENSOR LOW" },
-    { 0x0453, "EVAP PRESS SENSOR HIGH" },
-    { 0x0455, "EVAP LARGE LEAK DETECT" },
-    { 0x0456, "EVAP VERY SMALL LEAK" },
-    { 0x0457, "EVAP LEAK (FUEL CAP)" },
-    { 0x0496, "EVAP HIGH PURGE FLOW" },
-    { 0x0497, "EVAP LOW PURGE FLOW" },
-    /* Speed / Idle / Voltage / Trans */
-    { 0x0500, "VEHICLE SPEED SENSOR A" },
-    { 0x0505, "IDLE AIR CONTROL SYS" },
-    { 0x0506, "IDLE RPM LOWER THAN EXP" },
-    { 0x0507, "IDLE RPM HIGHER THAN EXP" },
-    { 0x0562, "SYSTEM VOLTAGE LOW" },
-    { 0x0563, "SYSTEM VOLTAGE HIGH" },
-    { 0x0606, "ECM/PCM PROCESSOR FAULT" },
-    { 0x0685, "ECM/PCM POWER RELAY CKT" },
-    { 0x0700, "TRANS CTRL MIL REQUEST" },
-    { 0x0715, "INPUT SPEED SENSOR A" },
-    { 0x0720, "OUTPUT SPEED SENSOR CKT" },
-    { 0x0730, "INCORRECT GEAR RATIO" },
-    { 0x0741, "TCC STUCK OFF / PERF" },
-    { 0x0751, "SHIFT SOLENOID A PERF" },
-    { 0x0756, "SHIFT SOLENOID B PERF" },
-    { 0x0847, "TRANS PRESS SW B LOW" },
-    { 0x0848, "TRANS PRESS SW B HIGH" },
-    /* Hybrid / EV (P0Axx) */
-    { 0x0A00, "MOTOR ELEC COOLANT SEN" },
-    { 0x0A08, "DC/DC CONVERTER STATUS" },
-    { 0x0A0F, "HYBRID ENG FAIL TO START" },
-    { 0x0A1A, "GENERATOR CTRL MODULE" },
-    { 0x0A1F, "BATTERY ENERGY CTRL MOD" },
-    { 0x0A27, "HV BATTERY PWR OFF CKT" },
-    { 0x0A3F, "DRIVE MOTOR A POS SEN" },
-    { 0x0A78, "DRIVE MOTOR A INVERTER" },
-    { 0x0A7F, "HV PACK DETERIORATION" },
-    { 0x0A80, "REPLACE HV BATTERY PACK" },
-    { 0x0A82, "HV PACK COOLING FAN 1" },
-    { 0x0A90, "DRIVE MOTOR A PERF" },
-    { 0x0A93, "INVERTER A COOLING PERF" },
-    { 0x0A94, "DC/DC CONVERTER PERF" },
-    { 0x0AA6, "HV BATT ISOLATION FAULT" },
-    { 0x0AC0, "HV BATT CURRENT SEN A" },
-    { 0x0AC4, "HYBRID PCM MIL REQUEST" },
-    { 0x0AFB, "HV BATTERY VOLT HIGH" },
-    { 0x0AFC, "HV BATTERY VOLT LOW" },
-    /* Generic P2xxx + VTEC */
-    { 0x2101, "THROTTLE ACTUATOR RANGE" },
-    { 0x2135, "TPS A/B VOLT CORREL" },
-    { 0x2138, "APP D/E VOLT CORREL" },
-    { 0x2176, "THROTTLE IDLE NOT LEARN" },
-    { 0x2185, "COOLANT TEMP SEN 2 HIGH" },
-    { 0x2195, "O2 B1S1 STUCK LEAN" },
-    { 0x2196, "O2 B1S1 STUCK RICH" },
-    { 0x219A, "B1 AIR-FUEL IMBALANCE" },
-    { 0x2237, "O2 B1S1 POS CURR OPEN" },
-    { 0x2251, "O2 B1S1 NEG CURR OPEN" },
-    { 0x2270, "O2 B1S2 STUCK LEAN" },
-    { 0x2271, "O2 B1S2 STUCK RICH" },
-    { 0x2279, "INTAKE AIR SYSTEM LEAK" },
-    { 0x2413, "EGR SYSTEM PERFORMANCE" },
-    { 0x2422, "EVAP VENT STUCK CLOSED" },
-    { 0x2562, "TURBO BOOST POS SEN A" },
-    { 0x2646, "VTEC ROCKER ACT STUCK OFF" },
-    { 0x2647, "VTEC ROCKER ACT STUCK ON" },
-    { 0x2648, "VTEC ROCKER CTRL CKT LOW" },
-    { 0x2649, "VTEC ROCKER CTRL CKT HI" },
-    /* Honda / Acura OEM Powertrain & Hybrid (P1xxx / P3xxx) */
-    { 0x1009, "HONDA VTC ADVANCE FAULT" },
-    { 0x1077, "HONDA IMRC LOW RPM FAULT" },
-    { 0x1078, "HONDA IMRC HI RPM FAULT" },
-    { 0x1128, "HONDA MAP LOWER THAN EXP" },
-    { 0x1129, "HONDA MAP HIGHER THAN EXP" },
-    { 0x1157, "HONDA A/F SEN AFS HIGH" },
-    { 0x1172, "HONDA A/F SEN OUT OF RNG" },
-    { 0x1259, "HONDA VTEC SYSTEM FAULT" },
-    { 0x1297, "HONDA ELD VOLT LOW" },
-    { 0x1298, "HONDA ELD VOLT HIGH" },
-    { 0x1359, "HONDA CKP/TDC DISCONN" },
-    { 0x1361, "HONDA TDC INTERMITTENT" },
-    { 0x1362, "HONDA TDC NO SIGNAL" },
-    { 0x1399, "HONDA TEMP CYL MISFIRE" },
-    { 0x1433, "HONDA HV PACK DETERIOR" },
-    { 0x1454, "HONDA EVAP FTP SEN RNG" },
-    { 0x1456, "HONDA EVAP LEAK (TANK)" },
-    { 0x1457, "HONDA EVAP LEAK (CANIST)" },
-    { 0x145C, "HONDA EVAP PURGE FAULT" },
-    { 0x1491, "HONDA EGR INSUFF LIFT" },
-    { 0x1519, "HONDA IAC VALVE FAILURE" },
-    { 0x1549, "HONDA CHARGING VOLT LOW" },
-    { 0x1570, "HONDA HV CELL VOLT PROB" },
-    { 0x15A5, "HONDA HV CURR SEN RNG" },
-    { 0x1600, "HONDA HYBRID IMA/IMMD" },
-    { 0x1607, "HONDA ECM INTERNAL CKT" },
-    { 0x1659, "HONDA ETCS PWR RELAY" },
-    { 0x16BB, "HONDA DC-DC CHG CTRL" },
-    { 0x16BC, "HONDA BATT SENSOR FAULT" },
-    { 0x16DA, "HONDA HV COOLING FAN" },
-    { 0x16E3, "HONDA IBS COMM FAULT" },
-    { 0x1738, "HONDA 2ND CLUTCH SW" },
-    { 0x1739, "HONDA 3RD CLUTCH SW" },
-    { 0x1750, "HONDA CLUTCH SOL A/B" },
-    { 0x1890, "HONDA CVT SHIFT CTRL" },
-    { 0x1A00, "HONDA HYBRID MCM FAULT" },
-    { 0x1A10, "HONDA HV CONTACTOR CKT" },
-    { 0x1A20, "HONDA INVERTER OVERTEMP" },
-    { 0x3400, "HONDA VCM CYL DEACT B1" },
-    { 0x3497, "HONDA VCM CYL DEACT B2" },
-    /* Chassis / ABS / VSA / EPB / EPS (Cxxxx -> 0x4000 base) */
-    { 0x4020, "ABS PUMP MOTOR CONTROL" },
-    { 0x4031, "LF WHEEL SPEED SENSOR" },
-    { 0x4034, "RF WHEEL SPEED SENSOR" },
-    { 0x4035, "LF WHEEL SPEED CIRCUIT" },
-    { 0x4037, "LR WHEEL SPEED SENSOR" },
-    { 0x403A, "RR WHEEL SPEED SENSOR" },
-    { 0x4040, "RF WHEEL SPEED CIRCUIT" },
-    { 0x4045, "LR WHEEL SPEED CIRCUIT" },
-    { 0x4050, "RR WHEEL SPEED CIRCUIT" },
-    { 0x4051, "STEERING ANGLE SENSOR" },
-    { 0x4061, "LATERAL ACCEL SENSOR" },
-    { 0x4063, "YAW RATE SENSOR" },
-    { 0x5110, "HONDA VSA PWR SOURCE" },
-    { 0x5235, "HONDA VSA BRAKE PRESS" },
-    { 0x5555, "HONDA EPS MOTOR/TORQUE" },
-    { 0x5A00, "HONDA EPB ACTUATOR" },
-    { 0x5B00, "HONDA SAS NOT CALIBR" },
-    /* Body / SRS / Honda Sensing (Bxxxx -> 0x8000 base) */
-    { 0x8001, "DRIVER AIRBAG STG 1 SRS" },
-    { 0x8010, "PASS AIRBAG STG 1 SRS" },
-    { 0x8020, "LEFT SIDE AIRBAG SRS" },
-    { 0x8028, "RIGHT SIDE AIRBAG SRS" },
-    { 0x9000, "HONDA MICU INTERNAL" },
-    { 0x9168, "HONDA GAUGE LOST ECM" },
-    { 0x9169, "HONDA GAUGE LOST MICU" },
-    { 0x9205, "HONDA HVAC COMM FAULT" },
-    { 0xAA60, "HONDA SENSING CAM AIM" },
-    /* Network / CAN / Honda F-CAN (Uxxxx -> 0xC000 base) */
-    { 0xC001, "HIGH SPEED CAN BUS" },
-    { 0xC028, "VEHICLE COMM BUS A" },
-    { 0xC073, "CAN COMM BUS A OFF" },
-    { 0xC100, "LOST COMM WITH ECM/PCM" },
-    { 0xC101, "LOST COMM WITH TCM" },
-    { 0xC110, "LOST COMM DRIVE MOTOR" },
-    { 0xC111, "LOST COMM HV BATT MOD" },
-    { 0xC121, "LOST COMM ABS/VSA MOD" },
-    { 0xC122, "LOST COMM VSA MODULE" },
-    { 0xC126, "LOST COMM STEER ANGLE" },
-    { 0xC131, "LOST COMM EPS MODULE" },
-    { 0xC140, "LOST COMM BCM / MICU" },
-    { 0xC151, "LOST COMM SRS AIRBAG" },
-    { 0xC155, "LOST COMM GAUGE CLUSTER" },
-    { 0xC164, "LOST COMM HVAC MODULE" },
-    { 0xC235, "LOST COMM FRONT RADAR" },
-    { 0xC401, "INVALID DATA FROM ECM" },
-    { 0xC415, "INVALID DATA FROM ABS" },
-    { 0xC416, "INVALID DATA FROM VSA" },
-    { 0xC422, "INVALID DATA FROM BCM" },
-    { 0xD280, "HONDA F-CAN BUS OFF" },
-    { 0xD281, "HONDA F-CAN LOST ECM" },
-    { 0xD28D, "HONDA LOST COMM EPB" },
-    { 0xF000, "MODULE INTERNAL / AIM" },
-    { 0xF003, "MODULE BATT VOLT RANGE" }
-};
+#define DTC_DESCRIPTIONS(X) \
+    X(0010, "INTAKE CAM ACTUATOR B1") \
+    X(0011, "INTAKE CAM OVER-ADVANCED") \
+    X(0012, "INTAKE CAM OVER-RETARDED") \
+    X(0014, "EXHAUST CAM OVER-ADVANCED") \
+    X(0016, "CRANK/CAM CORREL B1 SEN A") \
+    X(0017, "CRANK/CAM CORREL B1 SEN B") \
+    X(0030, "HO2S HEATER CTRL B1S1") \
+    X(0031, "HO2S HEATER LOW B1S1") \
+    X(0032, "HO2S HEATER HIGH B1S1") \
+    X(0036, "HO2S HEATER CTRL B1S2") \
+    X(0037, "HO2S HEATER LOW B1S2") \
+    X(0038, "HO2S HEATER HIGH B1S2") \
+    X(0087, "FUEL RAIL PRESS TOO LOW") \
+    X(0088, "FUEL RAIL PRESS TOO HIGH") \
+    X(0100, "MAF SENSOR CIRCUIT") \
+    X(0101, "MAF SENSOR RANGE/PERF") \
+    X(0102, "MAF SENSOR LOW INPUT") \
+    X(0103, "MAF SENSOR HIGH INPUT") \
+    X(0106, "MAP SENSOR RANGE/PERF") \
+    X(0107, "MAP SENSOR CIRCUIT LOW") \
+    X(0108, "MAP SENSOR CIRCUIT HIGH") \
+    X(0112, "INTAKE AIR TEMP LOW") \
+    X(0113, "INTAKE AIR TEMP HIGH") \
+    X(0115, "COOLANT TEMP CIRCUIT") \
+    X(0116, "COOLANT TEMP RANGE/PERF") \
+    X(0117, "COOLANT TEMP CIRCUIT LOW") \
+    X(0118, "COOLANT TEMP CIRCUIT HIGH") \
+    X(0121, "TPS SENSOR A RANGE/PERF") \
+    X(0122, "TPS SENSOR A CIRCUIT LOW") \
+    X(0123, "TPS SENSOR A CIRCUIT HIGH") \
+    X(0128, "COOLANT THERMOSTAT STUCK") \
+    X(0130, "O2 SENSOR CIRCUIT B1S1") \
+    X(0131, "O2 SENSOR LOW VOLT B1S1") \
+    X(0132, "O2 SENSOR HIGH VOLT B1S1") \
+    X(0133, "O2 SENSOR SLOW RESP B1S1") \
+    X(0134, "O2 SENSOR NO ACTIV B1S1") \
+    X(0135, "O2 HEATER CIRCUIT B1S1") \
+    X(0137, "O2 SENSOR LOW VOLT B1S2") \
+    X(0138, "O2 SENSOR HIGH VOLT B1S2") \
+    X(0139, "O2 SENSOR SLOW RESP B1S2") \
+    X(0141, "O2 HEATER CIRCUIT B1S2") \
+    X(0171, "SYSTEM TOO LEAN (BANK 1)") \
+    X(0172, "SYSTEM TOO RICH (BANK 1)") \
+    X(0174, "SYSTEM TOO LEAN (BANK 2)") \
+    X(0175, "SYSTEM TOO RICH (BANK 2)") \
+    X(0191, "FUEL RAIL PRESS RANGE") \
+    X(0201, "INJECTOR CKT CYL 1") \
+    X(0202, "INJECTOR CKT CYL 2") \
+    X(0203, "INJECTOR CKT CYL 3") \
+    X(0204, "INJECTOR CKT CYL 4") \
+    X(0205, "INJECTOR CKT CYL 5") \
+    X(0206, "INJECTOR CKT CYL 6") \
+    X(0217, "ENGINE COOLANT OVERTEMP") \
+    X(0299, "TURBO UNDERBOOST COND") \
+    X(0300, "RANDOM/MULTI MISFIRE") \
+    X(0301, "CYL 1 MISFIRE DETECTED") \
+    X(0302, "CYL 2 MISFIRE DETECTED") \
+    X(0303, "CYL 3 MISFIRE DETECTED") \
+    X(0304, "CYL 4 MISFIRE DETECTED") \
+    X(0305, "CYL 5 MISFIRE DETECTED") \
+    X(0306, "CYL 6 MISFIRE DETECTED") \
+    X(0307, "CYL 7 MISFIRE DETECTED") \
+    X(0308, "CYL 8 MISFIRE DETECTED") \
+    X(0325, "KNOCK SENSOR 1 CKT B1") \
+    X(0335, "CRANKSHAFT POS SENSOR A") \
+    X(0339, "CRANK SENSOR INTERMIT") \
+    X(0340, "CAMSHAFT POS SENSOR A") \
+    X(0341, "CAMSHAFT POS RANGE/PERF") \
+    X(0351, "IGNITION COIL A CKT") \
+    X(0352, "IGNITION COIL B CKT") \
+    X(0353, "IGNITION COIL C CKT") \
+    X(0354, "IGNITION COIL D CKT") \
+    X(0401, "EGR FLOW INSUFFICIENT") \
+    X(0402, "EGR FLOW EXCESSIVE") \
+    X(0404, "EGR CONTROL RANGE/PERF") \
+    X(0420, "CAT EFFICIENCY LOW (B1)") \
+    X(0430, "CAT EFFICIENCY LOW (B2)") \
+    X(0440, "EVAP SYSTEM MALFUNCTION") \
+    X(0441, "EVAP INCORRECT PURGE") \
+    X(0442, "EVAP SMALL LEAK DETECT") \
+    X(0443, "EVAP PURGE VALVE CKT") \
+    X(0446, "EVAP VENT CONTROL CKT") \
+    X(0451, "EVAP PRESS SENSOR RANGE") \
+    X(0452, "EVAP PRESS SENSOR LOW") \
+    X(0453, "EVAP PRESS SENSOR HIGH") \
+    X(0455, "EVAP LARGE LEAK DETECT") \
+    X(0456, "EVAP VERY SMALL LEAK") \
+    X(0457, "EVAP LEAK (FUEL CAP)") \
+    X(0496, "EVAP HIGH PURGE FLOW") \
+    X(0497, "EVAP LOW PURGE FLOW") \
+    X(0500, "VEHICLE SPEED SENSOR A") \
+    X(0505, "IDLE AIR CONTROL SYS") \
+    X(0506, "IDLE RPM LOWER THAN EXP") \
+    X(0507, "IDLE RPM HIGHER THAN EXP") \
+    X(0562, "SYSTEM VOLTAGE LOW") \
+    X(0563, "SYSTEM VOLTAGE HIGH") \
+    X(0606, "ECM/PCM PROCESSOR FAULT") \
+    X(0685, "ECM/PCM POWER RELAY CKT") \
+    X(0700, "TRANS CTRL MIL REQUEST") \
+    X(0715, "INPUT SPEED SENSOR A") \
+    X(0720, "OUTPUT SPEED SENSOR CKT") \
+    X(0730, "INCORRECT GEAR RATIO") \
+    X(0741, "TCC STUCK OFF / PERF") \
+    X(0751, "SHIFT SOLENOID A PERF") \
+    X(0756, "SHIFT SOLENOID B PERF") \
+    X(0847, "TRANS PRESS SW B LOW") \
+    X(0848, "TRANS PRESS SW B HIGH") \
+    X(0A00, "MOTOR ELEC COOLANT SEN") \
+    X(0A08, "DC/DC CONVERTER STATUS") \
+    X(0A0F, "HYBRID ENG FAIL TO START") \
+    X(0A1A, "GENERATOR CTRL MODULE") \
+    X(0A1F, "BATTERY ENERGY CTRL MOD") \
+    X(0A27, "HV BATTERY PWR OFF CKT") \
+    X(0A3F, "DRIVE MOTOR A POS SEN") \
+    X(0A78, "DRIVE MOTOR A INVERTER") \
+    X(0A7F, "HV PACK DETERIORATION") \
+    X(0A80, "REPLACE HV BATTERY PACK") \
+    X(0A82, "HV PACK COOLING FAN 1") \
+    X(0A90, "DRIVE MOTOR A PERF") \
+    X(0A93, "INVERTER A COOLING PERF") \
+    X(0A94, "DC/DC CONVERTER PERF") \
+    X(0AA6, "HV BATT ISOLATION FAULT") \
+    X(0AC0, "HV BATT CURRENT SEN A") \
+    X(0AC4, "HYBRID PCM MIL REQUEST") \
+    X(0AFB, "HV BATTERY VOLT HIGH") \
+    X(0AFC, "HV BATTERY VOLT LOW") \
+    X(2101, "THROTTLE ACTUATOR RANGE") \
+    X(2135, "TPS A/B VOLT CORREL") \
+    X(2138, "APP D/E VOLT CORREL") \
+    X(2176, "THROTTLE IDLE NOT LEARN") \
+    X(2185, "COOLANT TEMP SEN 2 HIGH") \
+    X(2195, "O2 B1S1 STUCK LEAN") \
+    X(2196, "O2 B1S1 STUCK RICH") \
+    X(219A, "B1 AIR-FUEL IMBALANCE") \
+    X(2237, "O2 B1S1 POS CURR OPEN") \
+    X(2251, "O2 B1S1 NEG CURR OPEN") \
+    X(2270, "O2 B1S2 STUCK LEAN") \
+    X(2271, "O2 B1S2 STUCK RICH") \
+    X(2279, "INTAKE AIR SYSTEM LEAK") \
+    X(2413, "EGR SYSTEM PERFORMANCE") \
+    X(2422, "EVAP VENT STUCK CLOSED") \
+    X(2562, "TURBO BOOST POS SEN A") \
+    X(2646, "VTEC ROCKER ACT STUCK OFF") \
+    X(2647, "VTEC ROCKER ACT STUCK ON") \
+    X(2648, "VTEC ROCKER CTRL CKT LOW") \
+    X(2649, "VTEC ROCKER CTRL CKT HI") \
+    X(1009, "HONDA VTC ADVANCE FAULT") \
+    X(1077, "HONDA IMRC LOW RPM FAULT") \
+    X(1078, "HONDA IMRC HI RPM FAULT") \
+    X(1128, "HONDA MAP LOWER THAN EXP") \
+    X(1129, "HONDA MAP HIGHER THAN EXP") \
+    X(1157, "HONDA A/F SEN AFS HIGH") \
+    X(1172, "HONDA A/F SEN OUT OF RNG") \
+    X(1259, "HONDA VTEC SYSTEM FAULT") \
+    X(1297, "HONDA ELD VOLT LOW") \
+    X(1298, "HONDA ELD VOLT HIGH") \
+    X(1359, "HONDA CKP/TDC DISCONN") \
+    X(1361, "HONDA TDC INTERMITTENT") \
+    X(1362, "HONDA TDC NO SIGNAL") \
+    X(1399, "HONDA TEMP CYL MISFIRE") \
+    X(1433, "HONDA HV PACK DETERIOR") \
+    X(1454, "HONDA EVAP FTP SEN RNG") \
+    X(1456, "HONDA EVAP LEAK (TANK)") \
+    X(1457, "HONDA EVAP LEAK (CANIST)") \
+    X(145C, "HONDA EVAP PURGE FAULT") \
+    X(1491, "HONDA EGR INSUFF LIFT") \
+    X(1519, "HONDA IAC VALVE FAILURE") \
+    X(1549, "HONDA CHARGING VOLT LOW") \
+    X(1570, "HONDA HV CELL VOLT PROB") \
+    X(15A5, "HONDA HV CURR SEN RNG") \
+    X(1600, "HONDA HYBRID IMA/IMMD") \
+    X(1607, "HONDA ECM INTERNAL CKT") \
+    X(1659, "HONDA ETCS PWR RELAY") \
+    X(16BB, "HONDA DC-DC CHG CTRL") \
+    X(16BC, "HONDA BATT SENSOR FAULT") \
+    X(16DA, "HONDA HV COOLING FAN") \
+    X(16E3, "HONDA IBS COMM FAULT") \
+    X(1738, "HONDA 2ND CLUTCH SW") \
+    X(1739, "HONDA 3RD CLUTCH SW") \
+    X(1750, "HONDA CLUTCH SOL A/B") \
+    X(1890, "HONDA CVT SHIFT CTRL") \
+    X(1A00, "HONDA HYBRID MCM FAULT") \
+    X(1A10, "HONDA HV CONTACTOR CKT") \
+    X(1A20, "HONDA INVERTER OVERTEMP") \
+    X(3400, "HONDA VCM CYL DEACT B1") \
+    X(3497, "HONDA VCM CYL DEACT B2") \
+    X(4020, "ABS PUMP MOTOR CONTROL") \
+    X(4031, "LF WHEEL SPEED SENSOR") \
+    X(4034, "RF WHEEL SPEED SENSOR") \
+    X(4035, "LF WHEEL SPEED CIRCUIT") \
+    X(4037, "LR WHEEL SPEED SENSOR") \
+    X(403A, "RR WHEEL SPEED SENSOR") \
+    X(4040, "RF WHEEL SPEED CIRCUIT") \
+    X(4045, "LR WHEEL SPEED CIRCUIT") \
+    X(4050, "RR WHEEL SPEED CIRCUIT") \
+    X(4051, "STEERING ANGLE SENSOR") \
+    X(4061, "LATERAL ACCEL SENSOR") \
+    X(4063, "YAW RATE SENSOR") \
+    X(5110, "HONDA VSA PWR SOURCE") \
+    X(5235, "HONDA VSA BRAKE PRESS") \
+    X(5555, "HONDA EPS MOTOR/TORQUE") \
+    X(5A00, "HONDA EPB ACTUATOR") \
+    X(5B00, "HONDA SAS NOT CALIBR") \
+    X(8001, "DRIVER AIRBAG STG 1 SRS") \
+    X(8010, "PASS AIRBAG STG 1 SRS") \
+    X(8020, "LEFT SIDE AIRBAG SRS") \
+    X(8028, "RIGHT SIDE AIRBAG SRS") \
+    X(9000, "HONDA MICU INTERNAL") \
+    X(9168, "HONDA GAUGE LOST ECM") \
+    X(9169, "HONDA GAUGE LOST MICU") \
+    X(9205, "HONDA HVAC COMM FAULT") \
+    X(AA60, "HONDA SENSING CAM AIM") \
+    X(C001, "HIGH SPEED CAN BUS") \
+    X(C028, "VEHICLE COMM BUS A") \
+    X(C073, "CAN COMM BUS A OFF") \
+    X(C100, "LOST COMM WITH ECM/PCM") \
+    X(C101, "LOST COMM WITH TCM") \
+    X(C110, "LOST COMM DRIVE MOTOR") \
+    X(C111, "LOST COMM HV BATT MOD") \
+    X(C121, "LOST COMM ABS/VSA MOD") \
+    X(C122, "LOST COMM VSA MODULE") \
+    X(C126, "LOST COMM STEER ANGLE") \
+    X(C131, "LOST COMM EPS MODULE") \
+    X(C140, "LOST COMM BCM / MICU") \
+    X(C151, "LOST COMM SRS AIRBAG") \
+    X(C155, "LOST COMM GAUGE CLUSTER") \
+    X(C164, "LOST COMM HVAC MODULE") \
+    X(C235, "LOST COMM FRONT RADAR") \
+    X(C401, "INVALID DATA FROM ECM") \
+    X(C415, "INVALID DATA FROM ABS") \
+    X(C416, "INVALID DATA FROM VSA") \
+    X(C422, "INVALID DATA FROM BCM") \
+    X(D280, "HONDA F-CAN BUS OFF") \
+    X(D281, "HONDA F-CAN LOST ECM") \
+    X(D28D, "HONDA LOST COMM EPB") \
+    X(F000, "MODULE INTERNAL / AIM") \
+    X(F003, "MODULE BATT VOLT RANGE")
+
+/* Offsets keep each lookup entry to four bytes in flash. */
+#define DTC_FIELD(key, text) char code_##key[sizeof(text)];
+typedef struct { DTC_DESCRIPTIONS(DTC_FIELD) } dtc_strings_t;
+#undef DTC_FIELD
+#define DTC_STRING(key, text) text,
+static const dtc_strings_t DTC_TEXT = { DTC_DESCRIPTIONS(DTC_STRING) };
+#undef DTC_STRING
+
+#define DTC_INDEX(key, text) { 0x##key, __builtin_offsetof(dtc_strings_t, code_##key) },
+static const struct { uint16_t code, offset; } DTC_DB[] = { DTC_DESCRIPTIONS(DTC_INDEX) };
+#undef DTC_INDEX
+#undef DTC_DESCRIPTIONS
 
 static const char *dtc_describe_short(const char *code) {
     uint16_t k = dtc_code_to_u16(code);
     if (k != 0xFFFFU) {
         for (uint32_t i = 0; i < (uint32_t)(sizeof(DTC_DB) / sizeof(DTC_DB[0])); i++) {
-            if (DTC_DB[i].code == k) return DTC_DB[i].desc;
+            if (DTC_DB[i].code == k) return (const char *)&DTC_TEXT + DTC_DB[i].offset;
         }
     }
     char c0 = code[0], c1 = code[1], c2 = code[2];
@@ -942,11 +945,14 @@ static void update_dtc_view(const dtc_state_t *dtcs) {
     uint32_t key = ((uint32_t)dtcs->has_mil) | ((uint32_t)dtcs->mil_on << 1)
                  | ((uint32_t)dtcs->scanning << 2) | ((uint32_t)dtcs->confirm_erase << 3)
                  | ((uint32_t)dtcs->erase_done_flag << 4) | ((uint32_t)dtcs->has_scanned << 5)
-                 | ((uint32_t)dtcs->stored_cnt << 6)
-                 | ((uint32_t)dtcs->pending_cnt << 11) | ((uint32_t)dtcs->uds_cnt << 16)
-                 | ((uint32_t)dtcs->modules_found << 21) | ((uint32_t)dtcs->scroll_top << 26) | ((uint32_t)(dtcs->dtc_replies != 0U) << 31);
-    if (key == g_c_dtc) return;
+                 | ((uint32_t)dtcs->modules_found << 6) | ((uint32_t)dtcs->scroll_top << 11)
+                 | ((uint32_t)dtcs->total_listed << 18) | ((uint32_t)dtcs->dtc_replies << 25);
+    uint32_t counts = dtcs->stored_cnt | ((uint32_t)dtcs->pending_cnt << 8)
+                    | ((uint32_t)dtcs->uds_cnt << 16) | ((uint32_t)dtcs->perm_cnt << 24);
+    if (key == g_c_dtc && counts == g_c_dtc_counts && dtcs->last_scan_ms == g_c_dtc_generation) return;
     g_c_dtc = key;
+    g_c_dtc_counts = counts;
+    g_c_dtc_generation = dtcs->last_scan_ms;
 
     /* Summary bar */
     lcd_fill_rect(12, 44, 296, 34, COL_CARD);
@@ -973,9 +979,9 @@ static void update_dtc_view(const dtc_state_t *dtcs) {
     fmt_u32_dec(dtcs->uds_cnt, cbuf, 1);
     lcd_draw_str(268, 48, cbuf, dtcs->uds_cnt ? COL_RED : COL_GREEN, COL_CARD, 1);
 
-    lcd_draw_str(132, 64, "ECUS:", COL_MUTED, COL_CARD, 1);
-    fmt_u32_dec(dtcs->modules_found, cbuf, 1);
-    lcd_draw_str(164, 64, cbuf, dtcs->modules_found ? COL_CYAN : COL_MUTED, COL_CARD, 1);
+    lcd_draw_str(132, 64, "ROUTES:", COL_MUTED, COL_CARD, 1);
+    fmt_u32_dec(dtcs->coverage_probed, cbuf, 1);
+    lcd_draw_str(176, 64, cbuf, COL_CYAN, COL_CARD, 1);
 
     lcd_draw_str(206, 64, "PRM:", COL_MUTED, COL_CARD, 1);
     fmt_u32_dec(dtcs->perm_cnt, cbuf, 1);
@@ -1015,19 +1021,21 @@ static void update_dtc_view(const dtc_state_t *dtcs) {
             lcd_draw_str(16, (uint16_t)(y + 3U), e->code, col, COL_CARD, 2);
 
             uint16_t dx = (str_len_u16(e->code) > 5U) ? 118U : 86U;
-            lcd_draw_str(dx, (uint16_t)(y + 1U), dtc_describe_short(e->code), COL_WHITE, COL_CARD, 1);
+            const char *description = e->code[5] && e->code[5] != '-' ? "RAW UDS DTC" : dtc_describe_short(e->code);
+            lcd_draw_str(dx, (uint16_t)(y + 1U), description, COL_WHITE, COL_CARD, 1);
 
             char meta[24];
             meta[0] = 'E'; meta[1] = 'C'; meta[2] = 'U'; meta[3] = ':';
-            fmt_u32_hex(e->ecu_tag, &meta[4], 2);
-            meta[6] = '\0';
+            uint8_t digits = (e->ecu_key >> 31) ? 8U : 3U;
+            fmt_u32_hex(e->ecu_key & 0x1FFFFFFFU, &meta[4], digits);
+            meta[4U + digits] = '\0';
             lcd_draw_str(dx, (uint16_t)(y + 12U), meta, COL_CYAN, COL_CARD, 1);
 
             const char *ktag = (e->kind == 3) ? "STORED"
                              : (e->kind == 7 ? "PENDING"
                              : (e->kind == 10 ? "PERMANENT"
-                             : (e->kind == 19 ? "UDS CONF" : "UDS PEND")));
-            lcd_draw_str((uint16_t)(dx + 48U), (uint16_t)(y + 12U), ktag, col, COL_CARD, 1);
+                             : (e->kind == 19 ? "UDS CONF" : "UDS STATUS")));
+            lcd_draw_str((uint16_t)(dx + 76U), (uint16_t)(y + 12U), ktag, col, COL_CARD, 1);
 
             if (row == 0U && dtcs->total_listed > 4U) {
                 char pg[10];

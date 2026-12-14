@@ -1,4 +1,4 @@
-/* Clean-room Odderon CAN / OBD-II / UDS & Wireless ELM327 Firmware (v0.8)
+/* Clean-room Odderon CAN / OBD-II / UDS & Wireless ELM327 Firmware (v1.1)
  * for Innova 5310 CarScan Inspector (STM32F427ZIT6 + CARMD 52-1001-L + ESP32-WROOM-32D).
  *
  * Verified PCB Hardware Map (3100RS_3150RS_5310_5410_5034_REVC):
@@ -24,6 +24,7 @@
 #include "lcd.h"
 #include "esp32.h"
 #include "blackbox.h"
+#include "diagnostic_rx.h"
 
 /* ---- STM32F427 Register Definitions (RM0090) ---- */
 #define PWR_CR          (*(volatile uint32_t *)0x40007000UL)
@@ -137,6 +138,7 @@ static int      g_elm_spaces = 1;
 static int      g_proto_locked = 0;
 static uint32_t g_last_wireless_ms = 0;
 static uint32_t g_last_park_probe_ms = 0;
+static uint32_t g_elm_rx_id = 0;
 static uint32_t g_elm_tx_id = 0;       /* 0 = default functional broadcast, else ATSH override */
 static int      g_elm_tx_ext = 0;
 
@@ -410,7 +412,7 @@ static void format_dtc_code(uint8_t hi, uint8_t lo, int has_ftb, uint8_t ftb, ch
     out[2] = H[hi & 0xFU];
     out[3] = H[(lo >> 4) & 0xFU];
     out[4] = H[lo & 0xFU];
-    if (has_ftb && ftb != 0) {
+    if (has_ftb) {
         out[5] = '-';
         out[6] = H[(ftb >> 4) & 0xFU];
         out[7] = H[ftb & 0xFU];
@@ -420,26 +422,32 @@ static void format_dtc_code(uint8_t hi, uint8_t lo, int has_ftb, uint8_t ftb, ch
     }
 }
 
-static void add_dtc_unique(uint8_t hi, uint8_t lo, int has_ftb, uint8_t ftb, uint8_t kind, uint8_t ecu_tag) {
-    if (hi == 0 && lo == 0) return;
-    char code[9];
-    format_dtc_code(hi, lo, has_ftb, ftb, code);
+static void add_dtc_unique(uint8_t hi, uint8_t lo, int has_ftb, uint8_t ftb, uint8_t kind,
+                           uint32_t ecu, uint8_t extended) {
+    char code[9] = {0};
+    if (has_ftb == 2) {
+        static const char hex[] = "0123456789ABCDEF";
+        code[0] = hex[hi >> 4]; code[1] = hex[hi & 15U];
+        code[2] = hex[lo >> 4]; code[3] = hex[lo & 15U];
+        code[4] = hex[ftb >> 4]; code[5] = hex[ftb & 15U];
+    } else format_dtc_code(hi, lo, has_ftb, ftb, code);
+    uint32_t key = ecu | ((uint32_t)extended << 31);
     for (uint8_t i = 0; i < g_dtcs.total_listed; i++) {
         int same = 1;
         for (int k = 0; k < 8; k++) {
             if (g_dtcs.list[i].code[k] != code[k]) { same = 0; break; }
             if (code[k] == '\0') break;
         }
-        if (same && g_dtcs.list[i].ecu_tag == ecu_tag) return;
+        if (same && g_dtcs.list[i].ecu_key == key && g_dtcs.list[i].kind == kind) return;
     }
-    if (kind == 3) g_dtcs.stored_cnt++;
-    else if (kind == 7) g_dtcs.pending_cnt++;
-    else if (kind == 10) g_dtcs.perm_cnt++;
-    else if (kind == 19 || kind == 20) g_dtcs.uds_cnt++;
+    if (kind == 3 && g_dtcs.stored_cnt < 255U) g_dtcs.stored_cnt++;
+    else if (kind == 7 && g_dtcs.pending_cnt < 255U) g_dtcs.pending_cnt++;
+    else if (kind == 10 && g_dtcs.perm_cnt < 255U) g_dtcs.perm_cnt++;
+    else if (kind >= 19 && g_dtcs.uds_cnt < 255U) g_dtcs.uds_cnt++;
     if (g_dtcs.total_listed < MAX_STORED_DTCS) {
         for (int k = 0; k < 9; k++) g_dtcs.list[g_dtcs.total_listed].code[k] = code[k];
         g_dtcs.list[g_dtcs.total_listed].kind = kind;
-        g_dtcs.list[g_dtcs.total_listed].ecu_tag = ecu_tag;
+        g_dtcs.list[g_dtcs.total_listed].ecu_key = key;
         g_dtcs.total_listed++;
     }
 }
@@ -584,167 +592,153 @@ static void snoop_obd_mode01(uint32_t id, int ext, uint8_t dlc, const uint8_t *d
 }
 
 /* ---- Read-Only ISO-TP Single/Multi-Frame Query Helper (used by DTC scanner & ELM327) ---- */
-static uint32_t isotp_fc_id_for_reply(uint32_t rx_id, int ext) {
-    if (!ext) {
-        if (rx_id >= 0x7E8UL && rx_id <= 0x7EFUL) return rx_id - 8UL;
-        if (rx_id >= 0x708UL && rx_id <= 0x7FFUL) return rx_id - 8UL;
-        return 0UL;
-    }
-    if ((rx_id & 0xFFFF0000UL) == 0x18DA0000UL) {
-        uint32_t ecu = rx_id & 0xFFUL;
-        return 0x18DA00F1UL | (ecu << 8);
-    }
-    return 0UL;
-}
-
 typedef struct {
     uint32_t ecu_id;
-    int      ext;
-    uint8_t  len;
-    uint8_t  payload[64];
-    uint8_t  copied, next_sn;
+    const uint8_t *payload;
+    uint16_t len;
+    uint8_t ext;
 } obd_resp_t;
 
-static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes, uint8_t req_len,
-                             obd_resp_t *out, int max_out, uint32_t wait_ms) {
-    if (g_diagnostic_hold) return 0; /* Only explicitly supplied USB frames may transmit. */
-    if (req_len < 1 || req_len > 7) return 0;
-    uint8_t svc = req_bytes[0];
-    int ro_ok = is_std_diag_can_id(tx_id, ext29) && is_allowed_readonly_payload(req_bytes, req_len);
-    int pro_ok = is_pro_write_active()
-              && (is_allowed_readonly_payload(req_bytes, req_len) || is_allowed_pro_payload(req_bytes, req_len));
-    if (!ro_ok && !pro_ok) return 0;
+_Static_assert(DIAG_MAX_RESPONDERS <= 16, "flow-control queue width");
+static diag_rx_t g_diag_rx;
+static diag_status_t g_diag_last;
+static const diag_route_t g_profile_routes[] = DIAG_PROFILE_ROUTES;
+static struct { diag_route_t address; uint8_t status, nrc, availability, format; } g_scan_results[DIAG_MAX_RESPONDERS + 5U];
+static uint8_t g_scan_count;
 
-    uint8_t frame[8] = { req_len, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55 };
-    for (uint8_t i = 0; i < req_len; i++) frame[1 + i] = req_bytes[i];
+static uint32_t physical_reply(uint32_t tx, uint8_t ext) {
+    for (uint8_t i = 0; i < DIAG_PROFILE_COUNT; i++) {
+        if (g_profile_routes[i].extended == ext && g_profile_routes[i].tx == tx) return g_profile_routes[i].rx;
+    }
+    if (ext && (tx & 0xFFFF00FFU) == 0x18DA00F1U && ((tx >> 8) & 255U) != 0xF1U)
+        return 0x18DAF100U | ((tx >> 8) & 255U);
+    if (!ext && tx >= 0x7E0U && tx <= 0x7E7U) return tx + 8U;
+    return 0;
+}
 
-    while (CAN1_RF0R & 3UL) CAN1_RF0R |= (1UL << 5);
-    if (!can1_tx_raw(tx_id, ext29, 8, frame)) return 0;
+static int obd_query_route(const diag_route_t *route, const uint8_t *req, uint8_t req_len,
+                           obd_resp_t *out, int max_out, uint32_t wait_ms) {
+    g_diag_last = DIAG_NOT_TESTED;
+    g_diag_rx.used = 0;
+    if (g_diagnostic_hold || req_len < 1U || req_len > 7U) return 0;
+    int ext = route->extended;
+    int functional = route->tx == (ext ? 0x18DB33F1U : 0x7DFU);
+    if (!functional && !route->rx) return 0;
+    int ro = is_allowed_readonly_payload(req, req_len);
+    if ((!ro || !is_std_diag_can_id(route->tx, ext)) &&
+        !(is_pro_write_active() && (ro || is_allowed_pro_payload(req, req_len)))) return 0;
+
+    uint8_t request[8] = {req_len, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55};
+    for (uint8_t i = 0; i < req_len; i++) request[i + 1U] = req[i];
+    g_diag_last = DIAG_COMMUNICATION_ERROR;
+    while (CAN1_RF0R & 3U) CAN1_RF0R |= 1U << 5;
+    if (!can1_tx_raw(route->tx, ext, 8, request)) return 0;
     g_tx_frames++;
-
-    uint8_t exp_pos = (uint8_t)(svc + 0x40U);
-    int n_out = 0;
-    uint32_t t0 = g_ms;
-    uint32_t deadline = wait_ms;
-    while ((g_ms - t0) < deadline) {
+    diag_rx_begin(&g_diag_rx, ext, g_ms, wait_ms);
+    uint16_t flow_queue = 0;
+    while (diag_rx_wait(&g_diag_rx, g_ms, !functional)) {
         usb_cdc_poll();
-        if (g_dtcs.scanning && !((GPIOG->IDR >> 0) & 1U)) break;
-        if (!(CAN1_RF0R & 3UL)) continue;
-
-        uint32_t rir = CAN1_RI0R, rdt = CAN1_RDT0R, rdl = CAN1_RDL0R, rdh = CAN1_RDH0R;
-        CAN1_RF0R |= (1UL << 5);
-        g_rx_frames++;
-        int rext = (rir >> 2) & 1;
-        uint32_t rid = rext ? (rir >> 3) : (rir >> 21);
-        uint8_t dlc = (uint8_t)(rdt & 0xFU);
-        uint8_t d[8] = {
-            (uint8_t)(rdl & 0xFF), (uint8_t)((rdl >> 8) & 0xFF),
-            (uint8_t)((rdl >> 16) & 0xFF), (uint8_t)((rdl >> 24) & 0xFF),
-            (uint8_t)(rdh & 0xFF), (uint8_t)((rdh >> 8) & 0xFF),
-            (uint8_t)((rdh >> 16) & 0xFF), (uint8_t)((rdh >> 24) & 0xFF)
-        };
-        if ((rir & 2U) || dlc < 2 || dlc > 8) continue;
-        uint32_t fc_id = isotp_fc_id_for_reply(rid, rext);
-        if (g_dtcs.scanning) {
-            int functional = tx_id == (ext29 ? 0x18DB33F1UL : 0x7DFUL);
-            if (rext != ext29 || !fc_id || (!functional && fc_id != tx_id)) continue;
-            if (rext ? ((rid & 0xFFFFFF00UL) != 0x18DAF100UL || (rid & 0xFFU) == 0xF1U)
-                     : (rid < 0x7E8UL || rid > 0x7EFUL)) continue;
-        }
-
-        snoop_obd_mode01(rid, rext, dlc, d);
-        int idx = 0;
-        while (idx < n_out && (out[idx].ecu_id != rid || out[idx].ext != rext)) idx++;
-        uint8_t ptype = d[0] >> 4;
-        if (ptype == 2U && idx < n_out && out[idx].copied < out[idx].len) {
-            obd_resp_t *reply = &out[idx];
-            uint8_t remaining = reply->len - reply->copied;
-            uint8_t need = remaining > 7U ? 7U : remaining;
-            if ((d[0] & 0xFU) != reply->next_sn || dlc <= need) {
-                reply->len = 0;
+        if (g_dtcs.scanning && !((GPIOG->IDR >> 0) & 1U)) return 0;
+        for (uint8_t i = 0; flow_queue && i < g_diag_rx.used; i++) {
+            const uint16_t bit = 1U << i;
+            if (!(flow_queue & bit)) continue;
+            if (g_diag_rx.peer[i].phase != DIAG_RX_TRANSFER) {
+                flow_queue &= (uint16_t)~bit;
                 continue;
             }
-            for (uint8_t i = 1; i <= need; i++) reply->payload[reply->copied++] = d[i];
-            reply->next_sn = (reply->next_sn + 1U) & 0xFU;
-            continue;
-        }
-        if (idx == n_out && n_out == max_out) continue;
-        if (idx < n_out && out[idx].len != 0U) continue;
-        uint8_t size = 0U;
-        if (ptype == 0U) {
-            size = d[0] & 0xFU;
-            if (!size || size >= dlc) continue;
-            if (d[1] == 0x7FU && size == 3U && d[2] == svc) {
-                if (d[3] == 0x78U) {
-                    uint32_t extended_wait = g_ms - t0 + 350U;
-                    if (extended_wait > 1600U) extended_wait = 1600U;
-                    if (deadline < extended_wait) deadline = extended_wait;
-                }
-                if (g_dtcs.scanning || d[3] == 0x78U) continue;
-            } else if (d[1] != exp_pos ||
-                       (svc == 0x01U && req_len >= 2U && (size < 2U || d[2] != req_bytes[1]))) {
-                continue;
-            }
-        } else if (ptype == 1U && dlc == 8U && d[2] == exp_pos && fc_id) {
-            uint16_t total = ((uint16_t)(d[0] & 0xFU) << 8) | d[1];
-            if (total < 8U || total > sizeof(out[idx].payload)) continue;
-            static const uint8_t fc[8] = {0x30, 0x00, 0x05, 0x55, 0x55, 0x55, 0x55, 0x55};
-            if (!can1_tx_raw(fc_id, rext, 8, fc)) continue;
+            uint32_t target = diag_route_fc(route, g_diag_rx.peer[i].id, ext);
+            static const uint8_t fc[8] = {0x30, DIAG_BLOCK_SIZE, DIAG_STMIN_MS, 0x55, 0x55, 0x55, 0x55, 0x55};
+            if (!can1_tx_raw(target, ext, 8, fc)) break;
             g_tx_frames++;
-            size = (uint8_t)total;
-            uint32_t transfer_wait = g_ms - t0 + 200U;
-            if (transfer_wait > 1600U) transfer_wait = 1600U;
-            if (deadline < transfer_wait) deadline = transfer_wait;
-        } else {
-            continue;
+            flow_queue &= (uint16_t)~bit;
         }
-        obd_resp_t *reply = &out[idx];
-        reply->ecu_id = rid;
-        reply->ext = rext;
-        reply->len = size;
-        reply->copied = ptype == 0U ? size : 6U;
-        reply->next_sn = 1U;
-        for (uint8_t i = 0; i < reply->copied; i++) reply->payload[i] = d[1U + ptype + i];
-        if (idx == n_out) n_out++;
-    }
-    int completed = 0;
-    for (int i = 0; i < n_out; i++) {
-        if (!out[i].len || out[i].copied != out[i].len) continue;
-        if (completed != i) {
-            out[completed].ecu_id = out[i].ecu_id;
-            out[completed].ext = out[i].ext;
-            out[completed].len = out[i].len;
-            for (uint8_t b = 0; b < out[i].len; b++) out[completed].payload[b] = out[i].payload[b];
+        if (!(CAN1_RF0R & 3U)) continue;
+        if (CAN1_RF0R & (1U << 4)) g_diag_rx.overflow = 1U;
+        uint32_t rir = CAN1_RI0R, rdt = CAN1_RDT0R, rdl = CAN1_RDL0R, rdh = CAN1_RDH0R;
+        CAN1_RF0R |= 1U << 5;
+        g_rx_frames++;
+        if (rir & 2U) continue;
+        uint8_t rext = (rir >> 2) & 1U;
+        uint32_t id = rext ? (rir >> 3) : (rir >> 21);
+        uint8_t size = rdt & 15U;
+        if (size > 8U || !diag_route_fc(route, id, rext)) continue;
+        uint8_t d[8] = {rdl, rdl >> 8, rdl >> 16, rdl >> 24, rdh, rdh >> 8, rdh >> 16, rdh >> 24};
+        if (diag_rx_on_frame(&g_diag_rx, id, rext, d, size, g_ms, req, req_len)) {
+            for (uint8_t i = 0; i < g_diag_rx.used; i++) {
+                if (g_diag_rx.peer[i].id == id) { flow_queue |= 1U << i; break; }
+            }
         }
-        completed++;
     }
-    return completed;
+    int n = 0;
+    g_diag_last = g_diag_rx.overflow ? DIAG_COMMUNICATION_ERROR : DIAG_RESPONSE_TIMEOUT;
+    for (uint8_t i = 0; i < g_diag_rx.used; i++) {
+        const diag_rx_peer_t *peer = &g_diag_rx.peer[i];
+        if (!functional && !g_diag_rx.overflow) g_diag_last = peer->status;
+        if (n < max_out && (peer->status == DIAG_RESPONDED ||
+            (!g_dtcs.scanning && peer->length == 3U && peer->data[0] == 0x7FU && peer->nrc != 0x78U))) {
+            out[n].ecu_id = peer->id;
+            out[n].len = peer->length;
+            out[n].ext = ext;
+            out[n++].payload = peer->data;
+            if (peer->status == DIAG_RESPONDED && req[0] == 1U && peer->length < 8U) {
+                uint8_t data[8] = {peer->length, 0, 0, 0, 0, 0, 0, 0};
+                for (uint8_t byte = 0; byte < peer->length; byte++) data[byte + 1U] = peer->data[byte];
+                snoop_obd_mode01(peer->id, ext, (uint8_t)peer->length + 1U, data);
+            }
+        }
+    }
+    return n;
 }
 
-static int obd_query_sync(const uint8_t *req_bytes, uint8_t req_len, int ext29,
+static int obd_query_sync(const uint8_t *req, uint8_t req_len, int ext,
                           obd_resp_t *out, int max_out, uint32_t wait_ms) {
-    return obd_query_id_sync(ext29 ? 0x18DB33F1UL : 0x7DFUL, ext29, req_bytes, req_len, out, max_out, wait_ms);
+    const diag_route_t route = {ext ? 0x18DB33F1U : 0x7DFU, 0, ext};
+    return obd_query_route(&route, req, req_len, out, max_out, wait_ms);
 }
 
-static void parse_uds19_replies(const obd_resp_t *resps, int cnt) {
-    for (int r = 0; r < cnt; r++) {
-        const uint8_t *data = resps[r].payload;
-        uint8_t length = resps[r].len;
-        if (length < 3U || (length - 3U) % 4U || data[0] != 0x59U ||
-            data[1] != 0x02U || !data[2]) continue;
-        uint8_t valid = 1;
-        for (uint8_t p = 3; p < length; p += 4U) {
-            if (!(data[p + 3U] & data[2])) valid = 0;
-        }
-        if (!valid) continue;
+static void record_scan_route(diag_route_t route) {
+    for (uint8_t i = 0; i < g_scan_count; i++) {
+        if (g_scan_results[i].address.rx == route.rx && g_scan_results[i].address.extended == route.extended)
+            return;
+    }
+    if (g_scan_count >= DIAG_MAX_RESPONDERS + 5U) return;
+    g_scan_results[g_scan_count].address = route;
+    g_scan_results[g_scan_count].status = DIAG_NOT_TESTED;
+    g_scan_results[g_scan_count].nrc = 0;
+    g_scan_results[g_scan_count].availability = 0;
+    g_scan_results[g_scan_count++].format = 0xFFU;
+}
+
+static void scan_route_dtcs(uint8_t index) {
+    const diag_route_t *route = &g_scan_results[index].address;
+    const uint8_t count_req[] = {0x19, 1, DIAG_DTC_STATUS_MASK};
+    const uint8_t list_req[] = {0x19, 2, DIAG_DTC_STATUS_MASK};
+    obd_resp_t reply;
+    uint16_t reported = 0;
+    int have_count = obd_query_route(route, count_req, 3, &reply, 1, DIAG_P2_MS) && reply.len == 6U;
+    if (have_count) {
+        g_scan_results[index].format = reply.payload[3];
+        reported = ((uint16_t)reply.payload[4] << 8) | reply.payload[5];
+    }
+    if (!((GPIOG->IDR >> 0) & 1U)) return;
+    int received = obd_query_route(route, list_req, 3, &reply, 1, DIAG_P2_MS);
+    diag_status_t status = received ? diag_classify_dtcs(reply.payload, reply.len, 0x19U, DIAG_DTC_STATUS_MASK)
+                                    : g_diag_last;
+    if (status == DIAG_RESPONDED_NO_DTCS && ((have_count && reported) || g_diag_rx.overflow))
+        status = DIAG_COMMUNICATION_ERROR;
+    g_scan_results[index].status = status;
+    g_scan_results[index].nrc = g_diag_rx.used && !received ? g_diag_rx.peer[0].nrc : 0U;
+    if (status == DIAG_RESPONDED_DTCS_PRESENT || status == DIAG_RESPONDED_NO_DTCS) {
         g_dtcs.dtc_replies++;
-        uint32_t tx_id = isotp_fc_id_for_reply(resps[r].ecu_id, resps[r].ext);
-        if (tx_id) record_uds_module(tx_id, resps[r].ext);
-        uint8_t tag = (uint8_t)(resps[r].ecu_id & 0xFFU);
-        for (uint8_t p = 3; p < length; p += 4U) {
-            uint8_t kind = (data[p + 3U] & data[2] & 0x08U) ? 19 : 20;
-            add_dtc_unique(data[p], data[p + 1U], 1, data[p + 2U], kind, tag);
-        }
+        g_scan_results[index].availability = reply.payload[2];
+    }
+    if (status != DIAG_RESPONDED_DTCS_PRESENT) return;
+    for (uint16_t p = 3; p < reply.len; p += 4U) {
+        const uint8_t *record = reply.payload + p;
+        uint8_t kind = (record[3] & reply.payload[2] & 8U) ? 19U : 20U;
+        uint8_t format = g_scan_results[index].format;
+        add_dtc_unique(record[0], record[1], format == 0U || format == 4U ? 1 : 2,
+                       record[2], kind, route->rx, route->extended);
     }
 }
 
@@ -757,7 +751,7 @@ static void run_readonly_dtc_scan(void) {
     g_dtcs.total_listed = 0; g_dtcs.scroll_top = 0; g_dtcs.modules_found = 0;
     g_uds_found_cnt = 0;
     g_dtcs.dtc_replies = 0;
-
+    g_scan_count = 0;
     lcd_update_live(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
                     g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
                     usb_cdc_is_configured(), g_muted,
@@ -765,29 +759,32 @@ static void run_readonly_dtc_scan(void) {
                     &g_obd, &g_dtcs, esp32_get_status(), &g_svc, &g_perf, &g_nav, g_ms);
 
     int prev_open = g_can_open;
-    g_can_mscan = 0; /* HS-CAN pins 6 & 14 */
     if (!g_can_open && ((GPIOA->IDR >> 11) & 1U)) {
-        uint32_t br = (g_proto_idx >= 2) ? 250000U : 500000U;
+        uint32_t br = g_can_mscan ? 125000U : ((g_proto_idx >= 2) ? 250000U : 500000U);
         can1_open(4, br);
     }
 
     if (g_can_open == 2) {
         int ext29 = ((g_proto_idx & 1U) == 0U);
-        obd_resp_t resps[6];
+        obd_resp_t resps[DIAG_MAX_RESPONDERS];
+        if (!g_can_mscan && g_can_bitrate == 500000U)
+            for (uint8_t i = 0; i < DIAG_PROFILE_COUNT; i++) record_scan_route(g_profile_routes[i]);
         uint32_t rx_before = g_rx_frames;
 
         /* 1. Mode 01 PID 01 (MIL & DTC count) with fast 29b/11b auto-detect */
         uint8_t r01[2] = { 0x01, 0x01 };
-        int n = obd_query_sync(r01, 2, ext29, resps, 6, 95);
+        int n = obd_query_sync(r01, 2, ext29, resps, DIAG_MAX_RESPONDERS, DIAG_P2_MS);
         if (n == 0) {
             ext29 ^= 1;
-            n = obd_query_sync(r01, 2, ext29, resps, 6, 95);
+            n = obd_query_sync(r01, 2, ext29, resps, DIAG_MAX_RESPONDERS, DIAG_P2_MS);
             if (n > 0) g_proto_idx = (uint8_t)((g_proto_idx & 2U) | (ext29 ? 0U : 1U));
         }
         for (int r = 0; r < n; r++) {
-            uint32_t tx_id = isotp_fc_id_for_reply(resps[r].ecu_id, resps[r].ext);
-            if (tx_id && resps[r].len == 6U && resps[r].payload[0] == 0x41U)
-                record_uds_module(tx_id, resps[r].ext);
+            uint32_t tx = diag_functional_tx(resps[r].ecu_id, ext29);
+            if (tx && resps[r].len == 6U && resps[r].payload[0] == 0x41U) {
+                record_uds_module(tx, ext29);
+                record_scan_route((diag_route_t){tx, resps[r].ecu_id, ext29});
+            }
         }
 
         /* Fast short-circuit when no vehicle/CAN bus is attached (0 replies & 0 RX frames) */
@@ -798,27 +795,22 @@ static void run_readonly_dtc_scan(void) {
             for (int mi = 0; mi < 3; mi++) {
                 if (!((GPIOG->IDR >> 0) & 1U)) break; /* M button aborts scan immediately */
                 uint8_t m = MODES[mi];
-                int cnt = obd_query_sync(&m, 1, ext29, resps, 6, 220);
+                int cnt = obd_query_sync(&m, 1, ext29, resps, DIAG_MAX_RESPONDERS, DIAG_P2_MS);
                 for (int r = 0; r < cnt; r++) {
-                    if (resps[r].len < 2U || resps[r].payload[0] != m + 0x40U ||
-                        resps[r].len != 2U + 2U * resps[r].payload[1]) continue;
+                    const uint8_t *data = resps[r].payload;
+                    diag_status_t status = diag_classify_dtcs(data, resps[r].len, m, 0);
+                    if (status != DIAG_RESPONDED_DTCS_PRESENT &&
+                        (status != DIAG_RESPONDED_NO_DTCS || g_diag_rx.overflow)) continue;
                     g_dtcs.dtc_replies++;
-                    uint8_t tag = (uint8_t)(resps[r].ecu_id & 0xFFU);
-                    for (uint8_t p = 2; (uint8_t)(p + 1) < resps[r].len; p += 2) {
-                        add_dtc_unique(resps[r].payload[p], resps[r].payload[p + 1], 0, 0, m, tag);
+                    for (uint16_t p = 2; p < resps[r].len; p += 2U) {
+                        add_dtc_unique(data[p], data[p + 1U], 0, 0, m, resps[r].ecu_id, ext29);
                     }
                 }
             }
-
-            /* Use physical pairs derived from actual standard OBD responders. */
-            const uint8_t uds19[3] = { 0x19, 0x02, 0xFF };
-            uint8_t observed = g_uds_found_cnt;
-            for (uint8_t i = 0; i < observed; i++) {
-                if (!((GPIOG->IDR >> 0) & 1U)) break;
-                int count = obd_query_id_sync(g_uds_found_ids[i], g_uds_found_ext[i],
-                                              uds19, 3, resps, 2, 300);
-                parse_uds19_replies(resps, count);
-            }
+        }
+        for (uint8_t i = 0; i < g_scan_count; i++) {
+            if (!((GPIOG->IDR >> 0) & 1U)) break;
+            scan_route_dtcs(i);
         }
     }
 
@@ -826,6 +818,7 @@ static void run_readonly_dtc_scan(void) {
     g_dtcs.scanning = 0;
     g_dtcs.has_scanned = 1;
     g_dtcs.last_scan_ms = g_ms;
+    g_dtcs.coverage_probed = g_scan_count;
     if (g_dtcs.stored_cnt > 0 || g_dtcs.uds_cnt > 0 || g_dtcs.mil_on) buzzer_alert();
     else if (g_dtcs.dtc_replies > 0) buzzer_chime();
     else buzzer_back();
@@ -1070,9 +1063,7 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
 
     if (cmd[0] == '?') {
         /* Compact JSON status snapshot over Wi-Fi/BLE */
-        const char *hdr = is_pro_write_active()
-            ? "{\"fw\":\"odderon-5310-1.0\",\"ro\":false,\"rx\":"
-            : "{\"fw\":\"odderon-5310-1.0\",\"ro\":true,\"rx\":";
+        const char *hdr = "{\"fw\":\"odderon-5310-1.1\",\"ro\":true,\"rx\":";
         while (*hdr && rp < 120) reply[rp++] = *hdr++;
         char nbuf[12]; int n = 0; uint32_t v = g_rx_frames;
         if (v == 0) nbuf[n++] = '0';
@@ -1089,36 +1080,41 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
         const char *body = "OK";
         if (cmd[2] == 'Z' || cmd[2] == 'I') {
             body = "ELM327 v1.5";
-            g_elm_echo = 0; g_elm_headers = 0; g_elm_spaces = 1; g_elm_tx_id = 0;
+            g_elm_echo = 0; g_elm_headers = 0; g_elm_spaces = 1; g_elm_tx_id = g_elm_rx_id = 0;
             if (cmd[2] == 'Z') g_proto_locked = 0;
         } else if (cmd[2] == '@' && cmd[3] == '1') {
             body = "Odderon 5310 ELM327";
         } else if (cmd[2] == 'D' && cmd[3] == '\0') {
-            g_elm_echo = 0; g_elm_headers = 0; g_elm_spaces = 1; g_elm_tx_id = 0;
+            g_elm_echo = 0; g_elm_headers = 0; g_elm_spaces = 1; g_elm_tx_id = g_elm_rx_id = 0;
         } else if (cmd[2] == 'E') {
             g_elm_echo = (cmd[3] == '1');
         } else if (cmd[2] == 'H') {
             g_elm_headers = (cmd[3] == '1');
-        } else if (cmd[2] == 'S' && cmd[3] == 'H') {
+        } else if ((cmd[2] == 'S' && cmd[3] == 'H') || (cmd[2] == 'C' && cmd[3] == 'R' && cmd[4] == 'A')) {
             /* ATSH xxx (11-bit) or ATSH xxxxxxxx (29-bit): enforce same diagnostic-ID whitelist as USB */
-            int hlen = len - 4;
+            int is_rx = cmd[2] == 'C';
+            int offset = is_rx ? 5 : 4;
+            int hlen = len - offset;
             if (hlen == 3 || hlen == 8) {
                 uint32_t hid = 0; int ok = 1;
                 for (int i = 0; i < hlen; i++) {
-                    int nib = hex_nibble(cmd[4 + i]);
+                    int nib = hex_nibble(cmd[offset + i]);
                     if (nib < 0) { ok = 0; break; }
                     hid = (hid << 4) | (uint32_t)nib;
                 }
                 int is_ext = (hlen == 8);
-                if (ok && (is_std_diag_can_id(hid, is_ext) || is_pro_write_active())) {
-                    g_elm_tx_id = hid; g_elm_tx_ext = is_ext;
+                if (ok && is_rx && g_elm_tx_id && !is_ext && !g_elm_tx_ext && hid > 0U && hid <= 0x7FFU &&
+                    hid != g_elm_tx_id) {
+                    g_elm_rx_id = hid;
+                } else if (ok && !is_rx && is_std_diag_can_id(hid, is_ext)) {
+                    g_elm_tx_id = hid; g_elm_tx_ext = is_ext; g_elm_rx_id = 0;
                 } else {
                     g_tx_blocked++;
                     g_blocked_flash_ms = g_ms;
                     body = "?";
                 }
             } else {
-                g_elm_tx_id = 0;
+                g_elm_tx_id = g_elm_rx_id = 0;
             }
         } else if (cmd[2] == 'S' && (cmd[3] == '0' || cmd[3] == '1')) {
             g_elm_spaces = (cmd[3] == '1');
@@ -1165,8 +1161,7 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
     /* Unified safety filter matching USB SLCAN exactly: diagnostic IDs + strict read-only UDS */
     int hdr_ok = (g_elm_tx_id == 0U) || is_std_diag_can_id(g_elm_tx_id, g_elm_tx_ext);
     int is_ro_req = hdr_ok && is_allowed_readonly_payload(req, rlen);
-    int is_pro_req = is_pro_write_active() && is_allowed_pro_payload(req, rlen);
-    if (!is_ro_req && !is_pro_req) {
+    if (!is_ro_req || len != 2 * rlen) {
         g_tx_blocked++;
         g_blocked_flash_ms = g_ms;
         esp32_send_reply(chan, link, "?\r\r>", 4);
@@ -1191,7 +1186,9 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
     obd_resp_t resps[4];
     int n = 0;
     if (g_elm_tx_id != 0) {
-        n = obd_query_id_sync(g_elm_tx_id, g_elm_tx_ext, req, rlen, resps, 4, 160);
+        diag_route_t route = {g_elm_tx_id, g_elm_rx_id ? g_elm_rx_id : physical_reply(g_elm_tx_id, g_elm_tx_ext),
+                              g_elm_tx_ext};
+        n = obd_query_route(&route, req, rlen, resps, 4, DIAG_P2_MS);
     } else {
         n = obd_query_sync(req, rlen, ext29, resps, 4, 150);
         if (n > 0) {
@@ -1226,10 +1223,10 @@ static void handle_wireless_cmd(esp_chan_t chan, int link, const char *raw) {
                 for (int d = digits - 1; d >= 0; d--) reply[rp++] = H[(id >> (d * 4)) & 0xFU];
                 if (g_elm_spaces) reply[rp++] = ' ';
             }
-            for (uint8_t i = 0; i < resps[r].len && rp < 244; i++) {
+            for (uint16_t i = 0; i < resps[r].len && rp < 244; i++) {
                 reply[rp++] = H[resps[r].payload[i] >> 4];
                 reply[rp++] = H[resps[r].payload[i] & 0xFU];
-                if (g_elm_spaces && (uint8_t)(i + 1) < resps[r].len) reply[rp++] = ' ';
+                if (g_elm_spaces && i + 1U < resps[r].len) reply[rp++] = ' ';
             }
             reply[rp++] = '\r';
         }
@@ -1262,7 +1259,7 @@ static void emit_status_json(void) {
     };
     int vi = (g_ui_view >= 0 && g_ui_view < 9) ? g_ui_view : 0;
     int pro = is_pro_write_active();
-    usb_cdc_puts("{\"fw\":\"odderon-5310-can-1.0\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
+    usb_cdc_puts("{\"fw\":\"odderon-5310-can-1.1\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
     usb_cdc_puts(pro ? "pro_write" : (g_auto_obd ? "auto_obd" : (g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly"))));
     usb_cdc_puts("\",\"pro_unlocked\":"); usb_cdc_puts(pro ? "true" : "false");
     usb_cdc_puts(",\"diagnostic_hold\":"); usb_cdc_puts(g_diagnostic_hold ? "true" : "false");
@@ -1379,9 +1376,33 @@ static void switch_view(int v) {
                   &g_obd, &g_dtcs, esp32_get_status(), &g_svc, &g_perf, &g_nav, g_ms);
 }
 
+static void emit_diag_results(void) {
+    usb_cdc_puts("{\"schema\":");
+    put_u32_dec(DIAG_SCHEMA_VERSION);
+    usb_cdc_puts(",\"last_scan_ms\":");
+    put_u32_dec(g_dtcs.last_scan_ms);
+    usb_cdc_puts(",\"modules\":[");
+    for (uint8_t i = 0; i < g_scan_count; i++) {
+        const diag_route_t *address = &g_scan_results[i].address;
+        if (i) usb_cdc_puts(",");
+        usb_cdc_puts("{\"tx\":\"0x"); put_hex(address->tx, address->extended ? 8 : 3);
+        usb_cdc_puts("\",\"rx\":\"0x"); put_hex(address->rx, address->extended ? 8 : 3);
+        usb_cdc_puts("\",\"status_id\":"); put_u32_dec(g_scan_results[i].status);
+        usb_cdc_puts(",\"nrc\":"); put_u32_dec(g_scan_results[i].nrc);
+        usb_cdc_puts(",\"format\":"); put_u32_dec(g_scan_results[i].format);
+        usb_cdc_puts(",\"availability_mask\":"); put_u32_dec(g_scan_results[i].availability);
+        usb_cdc_puts("}");
+    }
+    usb_cdc_puts("]}\r");
+}
+
 static void handle_slcan_line(const char *s, int len) {
     if (len <= 0) return;
     char c = s[0];
+    if (len == 6 && c == '~' && s[1] == 'D' && s[2] == 'R' && s[3] == 'E' && s[4] == 'S' && s[5] == 'T') {
+        emit_diag_results();
+        return;
+    }
     if (len == 6 && s[0] == '~' && s[1] == 'D' && s[2] == 'H' &&
         s[3] == 'O' && s[4] == 'L' && s[5] == 'D') {
         enter_diagnostic_hold();
@@ -1393,7 +1414,7 @@ static void handle_slcan_line(const char *s, int len) {
         usb_cdc_puts("\x07");
         return;
     }
-    if (c == 'V') { usb_cdc_puts("V0102\r"); }
+    if (c == 'V') { usb_cdc_puts("V0110\r"); }
     else if (c == 'N') { usb_cdc_puts("N5310\r"); }
     else if (c == 'F') { usb_cdc_puts("F00\r"); }
     else if (c == 'S' && len >= 2) {

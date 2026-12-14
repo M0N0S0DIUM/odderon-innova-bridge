@@ -4,16 +4,17 @@
 #include "usb_cdc.h"
 #include "esp32.h"
 #include "blackbox.h"
+#include <diagnostic_contract.generated.h>
 
 typedef signed short int16_t;
 typedef signed int   int32_t;
 
-#define MAX_STORED_DTCS 24
+#define MAX_STORED_DTCS DIAG_MAX_DTCS
 
 typedef struct {
     char    code[9];   /* "P0301" or "U0100-87" */
     uint8_t kind;      /* 3=Stored, 7=Pending, 10=Perm, 19=UDS Confirmed, 20=UDS Pending */
-    uint8_t ecu_tag;   /* low byte of ECU ID */
+    uint32_t ecu_key;  /* CAN ID with bit 31 marking 29-bit format */
 } dtc_entry_t;
 
 typedef struct {
@@ -27,6 +28,7 @@ typedef struct {
     uint8_t     modules_found;
     uint8_t     total_listed;
     uint8_t     dtc_replies;
+    uint8_t     coverage_probed;
     uint8_t     scroll_top;
     dtc_entry_t list[MAX_STORED_DTCS];
     int         scanning;
