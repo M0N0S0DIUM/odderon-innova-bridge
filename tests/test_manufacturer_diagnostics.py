@@ -29,11 +29,11 @@ def test_srs_regression_through_cli(tmp_path):
     modules = inventory["modules"]
     srs = modules["Simulated SRS"]
     assert srs["status"] == PRESENT
-    assert srs["dtc_list"]["raw_payloads"] == ["7f1978", "59022b8001132980020102"]
+    assert srs["dtc_list"]["raw_payloads"] == ["7f1978", "59022b8001132980020120"]
     codes = srs["dtc_list"]["dtcs"]
     assert [dtc["code"] for dtc in codes] == ["B0001-13", "B0002-01"]
     assert codes[0]["status_bits"]["confirmed"] is True
-    assert codes[1]["status_bits"]["test_failed_this_operation_cycle"] is True
+    assert codes[1]["status_bits"]["test_failed_since_last_clear"] is True
     assert codes[1]["status_bits"]["pending"] is None
     assert srs["identity"]["ecu_part_number"]["value"]["ascii"] == "AB"
     assert srs["identity"]["ecu_software_version"]["status"] == RESTRICTED

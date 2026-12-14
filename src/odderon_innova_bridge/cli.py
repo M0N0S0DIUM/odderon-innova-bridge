@@ -31,12 +31,12 @@ from .signal_analyzer import (
 )
 from .slcan_bridge import (
     discover_obd_pids,
-    discover_vehicle_deep,
     generate_inspection_report,
     manage_5310_blackbox,
     poll_obd_mode01,
     query_can_status,
     read_ecu_info_uds22,
+    parse_did_ranges,
     read_freeze_frame,
     read_im_readiness,
     read_obd_dtcs,
@@ -151,15 +151,24 @@ def build_parser() -> argparse.ArgumentParser:
     cvin.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
     cvin.add_argument("--port", help="Explicit /dev/ttyACMx path")
 
-    csa = sub.add_parser("can-scan-all", help="Profile-based read-only ECU inventory with explicit coverage")
-    source = csa.add_mutually_exclusive_group(required=True)
-    source.add_argument("--replay", type=Path, help="Simulated request-keyed CAN responses; no USB access")
-    source.add_argument("--confirmation", type=Path, help="Fresh stationary operator authorization JSON")
-    csa.add_argument("--profile", type=Path, help="Vehicle profile JSON (default: 2024 Accord EX-L Hybrid)")
-    csa.add_argument("--output", type=Path, required=True, help="New private JSONL evidence and inventory file")
-    csa.add_argument("--port", help="Scanner's exclusive /dev/ttyACMx path for an authorized live scan")
-    csa.add_argument("--samples", type=int, choices=range(4), default=0,
-                     help="Samples per advertised battery-related PID")
+    csa = sub.add_parser("can-scan-all", help="Profile-based read-only ECU and DTC inventory")
+    cdeep = sub.add_parser("can-discover-deep", help="Profile inventory plus bounded PID, DID and monitor discovery")
+    for diagnostic in (csa, cdeep):
+        source = diagnostic.add_mutually_exclusive_group(required=True)
+        source.add_argument("--replay", type=Path, help="Request-keyed CAN replay; no USB access")
+        source.add_argument("--simulate", type=Path, help="Virtual ECU scenario; no USB access")
+        source.add_argument("--confirmation", type=Path, help="Fresh stationary operator authorization JSON")
+        diagnostic.add_argument("--profile", type=Path, help="Vehicle profile JSON (default: 2024 Accord EX-L Hybrid)")
+        diagnostic.add_argument("--output", "--out", type=Path, required=True, help="New private JSONL receipt")
+        diagnostic.add_argument("--port", help="Exclusive scanner port for an authorized live scan")
+        diagnostic.add_argument("--catalog", action="store_true", help="Also read supported DTC catalogs (UDS 19 0A)")
+        diagnostic.add_argument("--samples", type=int, choices=range(4), default=0,
+                                help="Samples per advertised battery-related PID")
+    cdeep.add_argument("--did-ranges", default="", help="Up to eight additional evidence-backed DIDs")
+    cdeep.add_argument("--sniff", type=float, default=0, help="Optional stationary hardware listen-only capture (0–10s)")
+
+    embedded = sub.add_parser("can-embedded-inventory", help="Read the last standalone coverage receipt via USB")
+    embedded.add_argument("--port", required=True, help="Scanner device path")
 
     cei = sub.add_parser("can-ecu-info", help="Read-only ISO 14229 UDS 0x22 ECU identity sweep (VIN, part/SW/HW numbers)")
     cei.add_argument("--dids", default="F190,F187,F189,F18C,F191,F197", help="Comma-separated 16-bit hex DIDs")
@@ -241,15 +250,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     cdtc = sub.add_parser("dtc-lookup", help="Offline SAE J2012 & Honda/Acura DTC code description lookup")
     cdtc.add_argument("codes", nargs="+", help="One or more DTC codes (e.g. P0420 P1456 P0A80 U1280)")
-
-    cdeep = sub.add_parser("can-discover-deep", help="Strictly read-only deep harvester: all Mode 01/09 PIDs + UDS 0x22 DID sweep + optional passive CAN sniff")
-    cdeep.add_argument("--did-ranges", default="F180-F1A0,2000-203F,7000-7040,0100-013F", help="Comma-separated hex UDS 0x22 DID ranges to probe")
-    cdeep.add_argument("--sniff", type=float, default=0.0, help="Optional passive listen-only CAN sniff seconds before polling")
-    cdeep.add_argument("--out", help="Output JSONL file path for all raw discovered data points")
-    cdeep.add_argument("--bitrate", type=int, default=500000, choices=[125000, 250000, 500000])
-    cdeep.add_argument("--std11", action="store_true", help="Use 11-bit 0x7DF instead of 29-bit 0x18DB33F1")
-    cdeep.add_argument("--mscan", action="store_true", help="Switch U6 mux to MS-CAN (pins 3 & 11)")
-    cdeep.add_argument("--port", help="Explicit /dev/ttyACMx path")
 
     can = sub.add_parser("can-analyze", help="Offline mystery PID / UDS 0x22 correlator & trip analyzer (accepts JSONL files or folders)")
     can.add_argument("paths", nargs="+", help="One or more JSONL files or directories containing drive/discovery captures")
@@ -418,21 +418,31 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.cmd == "can-scan-all":
+    if args.cmd in ("can-scan-all", "can-discover-deep"):
         from .diagnostics import acquire
 
         if args.confirmation and not args.port:
             raise SystemExit("Live diagnostic scan requires --port")
-        if args.replay and args.port:
-            raise SystemExit("Replay does not accept --port")
+        if (args.replay or args.simulate) and args.port:
+            raise SystemExit("Offline sources do not accept --port")
         if args.mqtt_broker:
             raise SystemExit("Diagnostic inventory may contain a VIN; use the local evidence file")
         try:
+            deep = args.cmd == "can-discover-deep"
+            extra = parse_did_ranges(args.did_ranges) if deep and args.did_ranges else ()
             result = acquire(port=args.port, confirmation_path=args.confirmation, replay_path=args.replay,
-                             output=args.output, profile_path=args.profile, samples=args.samples)
+                             simulator_path=args.simulate, output=args.output, profile_path=args.profile,
+                             samples=args.samples, catalog=args.catalog, deep=deep,
+                             extra_dids=extra, sniff_s=args.sniff if deep else 0)
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             raise SystemExit(str(exc)) from exc
         _emit(result, None, None)
+        return 0
+
+    if args.cmd == "can-embedded-inventory":
+        from .diagnostics import embedded_inventory
+
+        _emit(embedded_inventory(args.port), None, None)
         return 0
 
     if args.cmd == "can-ecu-info":
@@ -582,22 +592,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "dtc-lookup":
         _emit({c.upper(): describe_dtc(c) for c in args.codes})
-        return 0
-
-    if args.cmd == "can-discover-deep":
-        _emit(
-            discover_vehicle_deep(
-                bitrate=args.bitrate,
-                extended_29bit=not args.std11,
-                mscan=args.mscan,
-                did_ranges=args.did_ranges,
-                sniff_s=args.sniff,
-                out_jsonl=args.out,
-                port=args.port,
-            ),
-            args.mqtt_broker,
-            args.mqtt_topic,
-        )
         return 0
 
     if args.cmd == "can-analyze":

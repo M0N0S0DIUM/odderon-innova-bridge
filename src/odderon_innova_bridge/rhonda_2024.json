@@ -1,4 +1,6 @@
 {
+  "schema": 1,
+  "dtc_status_mask": 255,
   "vehicle": "Honda Accord EX-L Hybrid (US)",
   "model_year": 2024,
   "identity_dids": ["F181", "F187", "F189", "F197", "F112"],
@@ -7,7 +9,7 @@
     {"name": "SRS", "evidence": "2024 EX-L Hybrid service index documents SRS diagnosis, including B-code families. DLC route and on-wire diagnostic format are unverified."},
     {"name": "Occupant detection / front passenger weight", "evidence": "Honda SRS documentation describes occupant detection. Independent ECU addressing and fitment are unverified."},
     {"name": "ABS / VSA", "evidence": "2024 EX-L Hybrid service index documents VSA diagnosis. DLC addresses unverified."},
-    {"name": "EPS", "evidence": "2024 EX-L Hybrid service index documents EPS diagnosis. DLC addresses unverified."},
+    {"name": "EPS", "evidence": "2024 EX-L Hybrid service index and Honda EPS bulletin MC-11040288 identify EPS. Rhonda DLC addresses and read services unverified."},
     {"name": "Body control module", "evidence": "2024 EX-L Hybrid service index documents BCM diagnosis. DLC addresses unverified."},
     {"name": "Door multiplex control", "evidence": "2024 EX-L Hybrid service index documents door multiplex diagnosis. DLC addresses unverified."},
     {"name": "Keyless access / immobilizer", "evidence": "2024 EX-L Hybrid service index documents the system; independent DLC addressing and scope are unverified."},

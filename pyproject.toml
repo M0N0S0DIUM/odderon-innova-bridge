@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "odderon-innova-bridge"
-version = "1.0.0"
+version = "1.1.0"
 description = "Clean-room open-source CAN/OBD-II/UDS firmware, USB-C bootloader, Wi-Fi/BLE ELM327 bridge, and Linux toolkit for the Innova 5310"
 readme = "README.md"
 license = {text = "MIT"}
@@ -23,7 +23,7 @@ dev = ["pytest>=8.0"]
 innova-bridge = "odderon_innova_bridge.cli:main"
 
 [tool.setuptools.package-data]
-odderon_innova_bridge = ["rhonda_2024.json"]
+odderon_innova_bridge = ["rhonda_2024.json", "diagnostic_contract.json"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

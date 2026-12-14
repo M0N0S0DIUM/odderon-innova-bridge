@@ -92,7 +92,7 @@ class BoundedClient(OdderonSlcanClient):
                         if len(self._buf) > 4096: raise RuntimeError('Oversized serial response')
 
     def send_cmd(self, command, timeout=1.0):
-        if command not in ('V', 'N', '?', '~DHOLD', 'C', 'S6', 'L', 'O'):
+        if command not in ('V', 'N', '?', '~DREST', '~DHOLD', 'C', 'S6', 'L', 'O'):
             raise ValueError('Not an approved metadata/connection command')
         self._drain(); self.record({'usb_command': command})
         os.write(self.fd, (command+'\r').encode())
@@ -163,7 +163,7 @@ def validate_confirmation(confirmation):
 
 def capture(client, confirmation, record, clock=time.monotonic, sleep=time.sleep):
     validate_confirmation(confirmation)
-    if client.send_cmd('V') not in ('V0101', 'V0102'): raise RuntimeError('Diagnostic-hold firmware required')
+    if client.send_cmd('V') not in ('V0101', 'V0102', 'V0110'): raise RuntimeError('Diagnostic-hold firmware required')
     if client.send_cmd('~DHOLD') != 'DIAGNOSTIC_HOLD': raise RuntimeError('Hold not acknowledged')
     check_status(client, closed=True)
     if client.send_cmd('S6') or client.send_cmd('O'): raise RuntimeError('CAN initialization failed')
@@ -231,7 +231,7 @@ def main():
         try:
             with BoundedClient(args.port, record) as client:
                 if args.confirm_usb_only:
-                    if client.send_cmd('V') not in ('V0101', 'V0102') or client.send_cmd('N') != 'N5310':
+                    if client.send_cmd('V') not in ('V0101', 'V0102', 'V0110') or client.send_cmd('N') != 'N5310':
                         raise RuntimeError('Unexpected scanner version or serial reply')
                     before = json.loads(client.send_cmd('?'))
                     if before.get('mode') != 'closed' or int(before['tx_hex'], 16) != 0:

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "status": [
+    "not_tested", "responded", "responded_dtcs_present", "responded_no_dtcs",
+    "service_unsupported", "request_rejected", "response_timeout",
+    "access_restricted", "communication_error"
+  ],
+  "status_bits": [
+    "test_failed", "test_failed_this_operation_cycle", "pending", "confirmed",
+    "test_not_completed_since_last_clear", "test_failed_since_last_clear",
+    "test_not_completed_this_operation_cycle", "warning_indicator_requested"
+  ],
+  "timing": {
+    "p2_ms": 450, "p2_star_ms": 1500, "n_cr_ms": 350, "deadline_ms": 6000,
+    "block_size": 8, "stmin_ms": 5, "max_pending": 8
+  },
+  "embedded": {"max_payload": 512, "max_responders": 12, "max_dtcs": 64}
+}

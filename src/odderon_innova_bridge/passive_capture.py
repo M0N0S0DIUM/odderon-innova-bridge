@@ -51,7 +51,7 @@ def passive_capture(client, duration_s: float, record, clock=time.monotonic):
     """Collect a provisional window. Only capture_receipt verifies closure."""
     if not 1.0 <= duration_s <= 30.0:
         raise ValueError("Passive capture duration must be between 1 and 30 seconds")
-    if client.send_cmd("V") not in ("V0101", "V0102") or client.send_cmd("N") != "N5310":
+    if client.send_cmd("V") not in ("V0101", "V0102", "V0110") or client.send_cmd("N") != "N5310":
         raise RuntimeError("Diagnostic-hold firmware and N5310 required")
     if client.send_cmd("~DHOLD") != "DIAGNOSTIC_HOLD":
         raise RuntimeError("Diagnostic hold not acknowledged")
