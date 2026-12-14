@@ -45,7 +45,7 @@ The high-priority inventory remains conservative. These are the relevant rows fr
 
 ## Flash, RAM, and migration
 
-Embedded capacity moved from 64 to 512 bytes per response, six to twelve simultaneous responders, and 24 to 64 DTC entries. Receive buffers reside in bounded static RAM. The existing LCD DTC descriptions were retained in a compact text table indexed by 16-bit offsets. The build emits an ELF, a map and a USB application image. The linker checks the complete application load image and reserves at least 4 KiB below the stack ceiling.
+Embedded capacity moved from 64 to 512 bytes per response, six to twelve simultaneous responders, and 24 to 64 DTC entries. Receive buffers reside in bounded static RAM. The existing LCD DTC descriptions were retained in a compact text table indexed by 16-bit offsets. The build emits an ELF, a map and a USB application image. The linker checks the complete application load image, requires the 64-byte vector table at the application base, and reserves at least 4 KiB below the stack ceiling. The binary build runs the existing flasher’s offline stack-pointer, reset-vector and slot-size checks before publishing the output file.
 
 | Region | Address interval, end exclusive | Purpose |
 | --- | --- | --- |

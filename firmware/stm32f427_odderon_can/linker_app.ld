@@ -14,5 +14,6 @@ SECTIONS {
   .bss  : { _sbss = .; *(.bss*) *(COMMON) . = ALIGN(4); _ebss = .; } > RAM
 }
 
+ASSERT(ADDR(.isr_vector) == ORIGIN(FLASH) && SIZEOF(.isr_vector) == 64, "Missing or misplaced Cortex-M vector table")
 ASSERT(LOADADDR(.data) + SIZEOF(.data) <= ORIGIN(FLASH) + LENGTH(FLASH), "Application load image exceeds recovery slot")
 ASSERT(_ebss + 0x1000 <= _estack, "Application leaves less than 4 KiB of stack space")

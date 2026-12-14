@@ -25,10 +25,12 @@ $(TARGET).elf: $(SRCS) usb_cdc.h lcd.h esp32.h blackbox.h diagnostic_rx.h $(CONT
 	$(SIZE) $@
 
 $(TARGET).bin: $(TARGET).elf
-	$(OBJCOPY) -O binary $< $@
+	$(OBJCOPY) -O binary $< $@.tmp
+	$(PYTHON) -c 'import sys; from pathlib import Path; sys.path.insert(0, "../../tools"); from usb_boot_flash import validate_app_image; validate_app_image(Path(sys.argv[1]).read_bytes())' "$@.tmp"
+	mv "$@.tmp" "$@"
 
 flash: $(TARGET).bin
 	$(PYTHON) ../../tools/usb_boot_flash.py $(TARGET).bin
 
 clean:
-	rm -f $(TARGET).elf $(TARGET).bin $(TARGET).map $(CONTRACT)
+	rm -f $(TARGET).elf $(TARGET).bin $(TARGET).bin.tmp $(TARGET).map $(CONTRACT)
