@@ -383,7 +383,7 @@ void lcd_draw_view(int view, int can_mode, int auto_obd, uint32_t bitrate,
         lcd_draw_str(18, 174, "LAST CAN FRAME   ENT:ZERO  M:MENU", COL_MUTED, COL_CARD, 1);
         lcd_draw_str(18, 192, "WAITING FOR VEHICLE CAN...", COL_MUTED, COL_CARD, 1);
     } else if (view == 2) {
-        /* View 2: All-System OBD-II + UDS 0x19 DTC & MIL Scanner */
+        /* View 2: OBD-II + observed ISO-TP DTC & MIL scanner */
         lcd_draw_box(8, 40, 304, 42, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 88, 304, 114, COL_CARD, COL_BORDER);
         lcd_draw_box(8, 208, 304, 26, COL_CARD, COL_BORDER);
@@ -944,7 +944,7 @@ static void update_dtc_view(const dtc_state_t *dtcs) {
                  | ((uint32_t)dtcs->erase_done_flag << 4) | ((uint32_t)dtcs->has_scanned << 5)
                  | ((uint32_t)dtcs->stored_cnt << 6)
                  | ((uint32_t)dtcs->pending_cnt << 11) | ((uint32_t)dtcs->uds_cnt << 16)
-                 | ((uint32_t)dtcs->modules_found << 21) | ((uint32_t)dtcs->scroll_top << 26);
+                 | ((uint32_t)dtcs->modules_found << 21) | ((uint32_t)dtcs->scroll_top << 26) | ((uint32_t)(dtcs->dtc_replies != 0U) << 31);
     if (key == g_c_dtc) return;
     g_c_dtc = key;
 
@@ -952,11 +952,11 @@ static void update_dtc_view(const dtc_state_t *dtcs) {
     lcd_fill_rect(12, 44, 296, 34, COL_CARD);
     const char *mstr = dtcs->scanning ? "SCANNING"
                      : (dtcs->confirm_erase ? "CONFIRM!"
-                     : (!dtcs->has_mil && dtcs->modules_found == 0 ? "MIL: --"
+                     : (!dtcs->has_mil ? "MIL: --"
                      : (dtcs->mil_on ? "MIL: ON" : "MIL: OFF")));
     uint16_t mcol = dtcs->scanning ? COL_CYAN
                   : (dtcs->confirm_erase ? COL_RED
-                  : (!dtcs->has_mil && dtcs->modules_found == 0 ? COL_MUTED
+                  : (!dtcs->has_mil ? COL_MUTED
                   : (dtcs->mil_on ? COL_RED : COL_GREEN)));
     lcd_draw_str(16, 54, mstr, mcol, COL_CARD, 2);
 
@@ -991,24 +991,18 @@ static void update_dtc_view(const dtc_state_t *dtcs) {
         lcd_draw_centered(160, 166, "ANY OTHER KEY TO CANCEL", COL_GREEN, COL_HEADER, 1);
         lcd_draw_centered(160, 182, "AUTO-CANCEL IN 6 SEC", COL_MUTED, COL_HEADER, 1);
     } else if (dtcs->scanning) {
-        lcd_draw_centered(160, 126, "ALL-SYSTEM SCAN...", COL_CYAN, COL_CARD, 2);
-        lcd_draw_centered(160, 156, "OBD 03/07/0A + UDS 19 ALL MODS", COL_MUTED, COL_CARD, 1);
+        lcd_draw_centered(160, 126, "DTC SCAN...", COL_CYAN, COL_CARD, 2);
+        lcd_draw_centered(160, 156, "OBD + OBSERVED CAN RESPONDERS", COL_MUTED, COL_CARD, 1);
     } else if (dtcs->erase_done_flag) {
         lcd_draw_centered(160, 124, "DTCS CLEARED", COL_GREEN, COL_CARD, 2);
         lcd_draw_centered(160, 154, "MODE 04 + UDS 14 SENT", COL_MUTED, COL_CARD, 1);
-    } else if (!dtcs->has_mil && dtcs->modules_found == 0 && dtcs->total_listed == 0) {
-        if (dtcs->has_scanned) {
-            lcd_draw_centered(160, 114, "NO CAR / 0 ECUS", COL_AMBER, COL_CARD, 2);
-            lcd_draw_centered(160, 144, "IGNITION ON & PRESS ENTER", COL_WHITE, COL_CARD, 1);
-            lcd_draw_centered(160, 166, "UP/DN:PAGE   M:TOOLS MENU", COL_MUTED, COL_CARD, 1);
-        } else {
-            lcd_draw_centered(160, 114, "READY TO SCAN", COL_AMBER, COL_CARD, 2);
-            lcd_draw_centered(160, 144, "PLUG IN CAR & PRESS ENTER", COL_WHITE, COL_CARD, 1);
-            lcd_draw_centered(160, 166, "UP/DN:PAGE   M:TOOLS MENU", COL_MUTED, COL_CARD, 1);
-        }
-    } else if (dtcs->total_listed == 0) {
-        lcd_draw_centered(160, 120, "ALL CLEAR", COL_GREEN, COL_CARD, 3);
-        lcd_draw_centered(160, 158, "0 OBD + 0 UDS MODULE FAULTS", COL_MUTED, COL_CARD, 1);
+    } else if (!dtcs->total_listed) {
+        const char *headline = !dtcs->has_scanned ? "READY TO SCAN"
+                             : (dtcs->dtc_replies ? "0 DTCS REPORTED" : "NO DTC REPLY");
+        lcd_draw_centered(160, 114, headline, COL_AMBER, COL_CARD, 2);
+        lcd_draw_centered(160, 144, dtcs->has_scanned ? "PARTIAL COVERAGE: SRS NOT TESTED"
+                                                    : "PLUG IN CAR & PRESS ENTER", COL_WHITE, COL_CARD, 1);
+        lcd_draw_centered(160, 166, "UP/DN:PAGE   M:TOOLS MENU", COL_MUTED, COL_CARD, 1);
     } else {
         /* Show 4 rich 2-line rows: Big DTC code + on-device Honda/SAE description + ECU & status */
         for (uint8_t row = 0; row < 4U; row++) {
@@ -1421,7 +1415,7 @@ static void update_menu_view(const dtc_state_t *dtcs, const esp32_status_t *esp,
 
     static const char *TNAME[8] = {
         "1. CLUSTER",   "2. GRAPH/0-60",
-        "3. ALL DTCS",  "4. SMOG READY",
+        "3. DTC SCAN",  "4. SMOG READY",
         "5. CAN MON",   "6. WIRELESS",
         "7. BLACK-BOX", "8. PRO SERVICE"
     };

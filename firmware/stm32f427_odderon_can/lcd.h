@@ -26,6 +26,7 @@ typedef struct {
     uint8_t     uds_cnt;
     uint8_t     modules_found;
     uint8_t     total_listed;
+    uint8_t     dtc_replies;
     uint8_t     scroll_top;
     dtc_entry_t list[MAX_STORED_DTCS];
     int         scanning;

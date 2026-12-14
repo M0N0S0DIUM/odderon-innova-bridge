@@ -602,6 +602,7 @@ typedef struct {
     int      ext;
     uint8_t  len;
     uint8_t  payload[64];
+    uint8_t  copied, next_sn;
 } obd_resp_t;
 
 static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes, uint8_t req_len,
@@ -624,8 +625,10 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
     uint8_t exp_pos = (uint8_t)(svc + 0x40U);
     int n_out = 0;
     uint32_t t0 = g_ms;
-    while ((g_ms - t0) < wait_ms) {
+    uint32_t deadline = wait_ms;
+    while ((g_ms - t0) < deadline) {
         usb_cdc_poll();
+        if (g_dtcs.scanning && !((GPIOG->IDR >> 0) & 1U)) break;
         if (!(CAN1_RF0R & 3UL)) continue;
 
         uint32_t rir = CAN1_RI0R, rdt = CAN1_RDT0R, rdl = CAN1_RDL0R, rdh = CAN1_RDH0R;
@@ -634,71 +637,88 @@ static int obd_query_id_sync(uint32_t tx_id, int ext29, const uint8_t *req_bytes
         int rext = (rir >> 2) & 1;
         uint32_t rid = rext ? (rir >> 3) : (rir >> 21);
         uint8_t dlc = (uint8_t)(rdt & 0xFU);
-        if (dlc > 8) dlc = 8;
         uint8_t d[8] = {
             (uint8_t)(rdl & 0xFF), (uint8_t)((rdl >> 8) & 0xFF),
             (uint8_t)((rdl >> 16) & 0xFF), (uint8_t)((rdl >> 24) & 0xFF),
             (uint8_t)(rdh & 0xFF), (uint8_t)((rdh >> 8) & 0xFF),
             (uint8_t)((rdh >> 16) & 0xFF), (uint8_t)((rdh >> 24) & 0xFF)
         };
-        snoop_obd_mode01(rid, rext, dlc, d);
-        if (dlc < 2) continue;
-        uint8_t ptype = (uint8_t)(d[0] >> 4);
+        if ((rir & 2U) || dlc < 2 || dlc > 8) continue;
+        uint32_t fc_id = isotp_fc_id_for_reply(rid, rext);
+        if (g_dtcs.scanning) {
+            int functional = tx_id == (ext29 ? 0x18DB33F1UL : 0x7DFUL);
+            if (rext != ext29 || !fc_id || (!functional && fc_id != tx_id)) continue;
+            if (rext ? ((rid & 0xFFFFFF00UL) != 0x18DAF100UL || (rid & 0xFFU) == 0xF1U)
+                     : (rid < 0x7E8UL || rid > 0x7EFUL)) continue;
+        }
 
-        if (ptype == 0 && (d[1] == exp_pos || (d[1] == 0x7F && dlc >= 4 && d[2] == svc))) {
-            /* Filter out stray standalone-poller Mode 01 replies for a different PID */
-            if (svc == 0x01 && req_len >= 2 && d[1] == exp_pos && (dlc < 3 || d[2] != req_bytes[1])) {
+        snoop_obd_mode01(rid, rext, dlc, d);
+        int idx = 0;
+        while (idx < n_out && (out[idx].ecu_id != rid || out[idx].ext != rext)) idx++;
+        uint8_t ptype = d[0] >> 4;
+        if (ptype == 2U && idx < n_out && out[idx].copied < out[idx].len) {
+            obd_resp_t *reply = &out[idx];
+            uint8_t remaining = reply->len - reply->copied;
+            uint8_t need = remaining > 7U ? 7U : remaining;
+            if ((d[0] & 0xFU) != reply->next_sn || dlc <= need) {
+                reply->len = 0;
                 continue;
             }
-            uint8_t flen = (uint8_t)(d[0] & 0x0FU);
-            if (flen > 7) flen = 7;
-            if (n_out < max_out) {
-                out[n_out].ecu_id = rid; out[n_out].ext = rext; out[n_out].len = flen;
-                for (uint8_t i = 0; i < flen; i++) out[n_out].payload[i] = d[1 + i];
-                n_out++;
-            }
-        } else if (ptype == 1 && d[2] == exp_pos) {
-            uint16_t total = (uint16_t)(((uint16_t)(d[0] & 0x0FU) << 8) | d[1]);
-            if (total > 64U) total = 64U;
-            if (n_out < max_out) {
-                out[n_out].ecu_id = rid; out[n_out].ext = rext; out[n_out].len = (uint8_t)total;
-                uint8_t copied = (total < 6U) ? (uint8_t)total : 6U;
-                for (uint8_t i = 0; i < copied; i++) out[n_out].payload[i] = d[2 + i];
-                uint32_t fc_id = isotp_fc_id_for_reply(rid, rext);
-                if (fc_id) {
-                    uint8_t fc[8] = { 0x30, 0x00, 0x00, 0x55, 0x55, 0x55, 0x55, 0x55 };
-                    can1_tx_raw(fc_id, rext, 8, fc);
-                    g_tx_frames++;
-                }
-                uint32_t ct0 = g_ms;
-                uint8_t exp_sn = 1U;
-                while (copied < total && (g_ms - ct0) < 120U) {
-                    usb_cdc_poll();
-                    if (!(CAN1_RF0R & 3UL)) continue;
-                    uint32_t crir = CAN1_RI0R, crdl = CAN1_RDL0R, crdh = CAN1_RDH0R;
-                    CAN1_RF0R |= (1UL << 5);
-                    g_rx_frames++;
-                    int cext = (crir >> 2) & 1;
-                    uint32_t cid = cext ? (crir >> 3) : (crir >> 21);
-                    uint8_t cd[8] = {
-                        (uint8_t)(crdl & 0xFF), (uint8_t)((crdl >> 8) & 0xFF),
-                        (uint8_t)((crdl >> 16) & 0xFF), (uint8_t)((crdl >> 24) & 0xFF),
-                        (uint8_t)(crdh & 0xFF), (uint8_t)((crdh >> 8) & 0xFF),
-                        (uint8_t)((crdh >> 16) & 0xFF), (uint8_t)((crdh >> 24) & 0xFF)
-                    };
-                    if (cid == rid && (cd[0] >> 4) == 2U && (cd[0] & 0x0FU) == exp_sn) {
-                        exp_sn = (uint8_t)((exp_sn + 1U) & 0x0FU);
-                        for (uint8_t i = 1; i < 8 && copied < total; i++) {
-                            out[n_out].payload[copied++] = cd[i];
-                        }
-                    }
-                }
-                /* Only accept complete ISO-TP reassemblies; discard truncated fragments */
-                if (copied >= total) n_out++;
-            }
+            for (uint8_t i = 1; i <= need; i++) reply->payload[reply->copied++] = d[i];
+            reply->next_sn = (reply->next_sn + 1U) & 0xFU;
+            continue;
         }
+        if (idx == n_out && n_out == max_out) continue;
+        if (idx < n_out && out[idx].len != 0U) continue;
+        uint8_t size = 0U;
+        if (ptype == 0U) {
+            size = d[0] & 0xFU;
+            if (!size || size >= dlc) continue;
+            if (d[1] == 0x7FU && size == 3U && d[2] == svc) {
+                if (d[3] == 0x78U) {
+                    uint32_t extended_wait = g_ms - t0 + 350U;
+                    if (extended_wait > 1600U) extended_wait = 1600U;
+                    if (deadline < extended_wait) deadline = extended_wait;
+                }
+                if (g_dtcs.scanning || d[3] == 0x78U) continue;
+            } else if (d[1] != exp_pos ||
+                       (svc == 0x01U && req_len >= 2U && (size < 2U || d[2] != req_bytes[1]))) {
+                continue;
+            }
+        } else if (ptype == 1U && dlc == 8U && d[2] == exp_pos && fc_id) {
+            uint16_t total = ((uint16_t)(d[0] & 0xFU) << 8) | d[1];
+            if (total < 8U || total > sizeof(out[idx].payload)) continue;
+            static const uint8_t fc[8] = {0x30, 0x00, 0x05, 0x55, 0x55, 0x55, 0x55, 0x55};
+            if (!can1_tx_raw(fc_id, rext, 8, fc)) continue;
+            g_tx_frames++;
+            size = (uint8_t)total;
+            uint32_t transfer_wait = g_ms - t0 + 200U;
+            if (transfer_wait > 1600U) transfer_wait = 1600U;
+            if (deadline < transfer_wait) deadline = transfer_wait;
+        } else {
+            continue;
+        }
+        obd_resp_t *reply = &out[idx];
+        reply->ecu_id = rid;
+        reply->ext = rext;
+        reply->len = size;
+        reply->copied = ptype == 0U ? size : 6U;
+        reply->next_sn = 1U;
+        for (uint8_t i = 0; i < reply->copied; i++) reply->payload[i] = d[1U + ptype + i];
+        if (idx == n_out) n_out++;
     }
-    return n_out;
+    int completed = 0;
+    for (int i = 0; i < n_out; i++) {
+        if (!out[i].len || out[i].copied != out[i].len) continue;
+        if (completed != i) {
+            out[completed].ecu_id = out[i].ecu_id;
+            out[completed].ext = out[i].ext;
+            out[completed].len = out[i].len;
+            for (uint8_t b = 0; b < out[i].len; b++) out[completed].payload[b] = out[i].payload[b];
+        }
+        completed++;
+    }
+    return completed;
 }
 
 static int obd_query_sync(const uint8_t *req_bytes, uint8_t req_len, int ext29,
@@ -708,17 +728,22 @@ static int obd_query_sync(const uint8_t *req_bytes, uint8_t req_len, int ext29,
 
 static void parse_uds19_replies(const obd_resp_t *resps, int cnt) {
     for (int r = 0; r < cnt; r++) {
-        uint32_t fc_tx = isotp_fc_id_for_reply(resps[r].ecu_id, resps[r].ext);
-        if (fc_tx) record_uds_module(fc_tx, resps[r].ext);
+        const uint8_t *data = resps[r].payload;
+        uint8_t length = resps[r].len;
+        if (length < 3U || (length - 3U) % 4U || data[0] != 0x59U ||
+            data[1] != 0x02U || !data[2]) continue;
+        uint8_t valid = 1;
+        for (uint8_t p = 3; p < length; p += 4U) {
+            if (!(data[p + 3U] & data[2])) valid = 0;
+        }
+        if (!valid) continue;
+        g_dtcs.dtc_replies++;
+        uint32_t tx_id = isotp_fc_id_for_reply(resps[r].ecu_id, resps[r].ext);
+        if (tx_id) record_uds_module(tx_id, resps[r].ext);
         uint8_t tag = (uint8_t)(resps[r].ecu_id & 0xFFU);
-        /* UDS 0x59 0x02 <availMask> followed by 4-byte records: [hi, lo, ftb, status] */
-        if (resps[r].len >= 7 && resps[r].payload[0] == 0x59 && resps[r].payload[1] == 0x02) {
-            for (uint8_t p = 3; (uint8_t)(p + 3) < resps[r].len; p += 4) {
-                uint8_t st = resps[r].payload[p + 3];
-                uint8_t kind = (st & 0x08U) ? 19 : 20; /* bit 3 = confirmedDTC */
-                add_dtc_unique(resps[r].payload[p], resps[r].payload[p + 1], 1,
-                               resps[r].payload[p + 2], kind, tag);
-            }
+        for (uint8_t p = 3; p < length; p += 4U) {
+            uint8_t kind = (data[p + 3U] & data[2] & 0x08U) ? 19 : 20;
+            add_dtc_unique(data[p], data[p + 1U], 1, data[p + 2U], kind, tag);
         }
     }
 }
@@ -731,6 +756,7 @@ static void run_readonly_dtc_scan(void) {
     g_dtcs.stored_cnt = 0; g_dtcs.pending_cnt = 0; g_dtcs.perm_cnt = 0; g_dtcs.uds_cnt = 0;
     g_dtcs.total_listed = 0; g_dtcs.scroll_top = 0; g_dtcs.modules_found = 0;
     g_uds_found_cnt = 0;
+    g_dtcs.dtc_replies = 0;
 
     lcd_update_live(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
                     g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
@@ -760,7 +786,8 @@ static void run_readonly_dtc_scan(void) {
         }
         for (int r = 0; r < n; r++) {
             uint32_t tx_id = isotp_fc_id_for_reply(resps[r].ecu_id, resps[r].ext);
-            if (tx_id) record_uds_module(tx_id, resps[r].ext);
+            if (tx_id && resps[r].len == 6U && resps[r].payload[0] == 0x41U)
+                record_uds_module(tx_id, resps[r].ext);
         }
 
         /* Fast short-circuit when no vehicle/CAN bus is attached (0 replies & 0 RX frames) */
@@ -771,8 +798,11 @@ static void run_readonly_dtc_scan(void) {
             for (int mi = 0; mi < 3; mi++) {
                 if (!((GPIOG->IDR >> 0) & 1U)) break; /* M button aborts scan immediately */
                 uint8_t m = MODES[mi];
-                int cnt = obd_query_sync(&m, 1, ext29, resps, 6, 130);
+                int cnt = obd_query_sync(&m, 1, ext29, resps, 6, 220);
                 for (int r = 0; r < cnt; r++) {
+                    if (resps[r].len < 2U || resps[r].payload[0] != m + 0x40U ||
+                        resps[r].len != 2U + 2U * resps[r].payload[1]) continue;
+                    g_dtcs.dtc_replies++;
                     uint8_t tag = (uint8_t)(resps[r].ecu_id & 0xFFU);
                     for (uint8_t p = 2; (uint8_t)(p + 1) < resps[r].len; p += 2) {
                         add_dtc_unique(resps[r].payload[p], resps[r].payload[p + 1], 0, 0, m, tag);
@@ -780,34 +810,14 @@ static void run_readonly_dtc_scan(void) {
                 }
             }
 
-            /* 3. All-System Read-Only UDS 0x19 0x02 0x8F (Confirmed + Pending + TestFailed) */
-            if ((GPIOG->IDR >> 0) & 1U) {
-                uint8_t uds19[3] = { 0x19, 0x02, 0x8F };
-                int un = obd_query_sync(uds19, 3, ext29, resps, 6, 110);
-                parse_uds19_replies(resps, un);
-
-                if (ext29) {
-                    static const uint8_t MODS29[] = {
-                        0x10, 0x11, 0x15, 0x18, 0x28, 0x30, 0x40, 0x50,
-                        0x60, 0x62, 0x70, 0x80, 0xB0, 0xC0, 0xE0, 0xF0
-                    };
-                    for (uint8_t i = 0; i < (uint8_t)(sizeof(MODS29)); i++) {
-                        if (!((GPIOG->IDR >> 0) & 1U)) break;
-                        uint32_t tx_id = 0x18DA00F1UL | ((uint32_t)MODS29[i] << 8);
-                        int c = obd_query_id_sync(tx_id, 1, uds19, 3, resps, 2, 22);
-                        parse_uds19_replies(resps, c);
-                    }
-                } else {
-                    static const uint16_t MODS11[] = {
-                        0x7E0, 0x7E1, 0x7E2, 0x7E3, 0x7E4, 0x7E5, 0x7E6, 0x7E7,
-                        0x720, 0x726, 0x730, 0x737, 0x760, 0x7B0, 0x7C0, 0x7D0
-                    };
-                    for (uint8_t i = 0; i < (uint8_t)(sizeof(MODS11) / sizeof(MODS11[0])); i++) {
-                        if (!((GPIOG->IDR >> 0) & 1U)) break;
-                        int c = obd_query_id_sync(MODS11[i], 0, uds19, 3, resps, 2, 22);
-                        parse_uds19_replies(resps, c);
-                    }
-                }
+            /* Use physical pairs derived from actual standard OBD responders. */
+            const uint8_t uds19[3] = { 0x19, 0x02, 0xFF };
+            uint8_t observed = g_uds_found_cnt;
+            for (uint8_t i = 0; i < observed; i++) {
+                if (!((GPIOG->IDR >> 0) & 1U)) break;
+                int count = obd_query_id_sync(g_uds_found_ids[i], g_uds_found_ext[i],
+                                              uds19, 3, resps, 2, 300);
+                parse_uds19_replies(resps, count);
             }
         }
     }
@@ -817,7 +827,7 @@ static void run_readonly_dtc_scan(void) {
     g_dtcs.has_scanned = 1;
     g_dtcs.last_scan_ms = g_ms;
     if (g_dtcs.stored_cnt > 0 || g_dtcs.uds_cnt > 0 || g_dtcs.mil_on) buzzer_alert();
-    else if (g_dtcs.has_mil || g_dtcs.modules_found > 0) buzzer_chime();
+    else if (g_dtcs.dtc_replies > 0) buzzer_chime();
     else buzzer_back();
 }
 
@@ -1383,7 +1393,7 @@ static void handle_slcan_line(const char *s, int len) {
         usb_cdc_puts("\x07");
         return;
     }
-    if (c == 'V') { usb_cdc_puts("V0101\r"); }
+    if (c == 'V') { usb_cdc_puts("V0102\r"); }
     else if (c == 'N') { usb_cdc_puts("N5310\r"); }
     else if (c == 'F') { usb_cdc_puts("F00\r"); }
     else if (c == 'S' && len >= 2) {
