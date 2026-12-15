@@ -1007,7 +1007,7 @@ static void update_dtc_view(const dtc_state_t *dtcs) {
                              : (dtcs->dtc_replies ? "0 DTCS REPORTED" : "NO DTC REPLY");
         lcd_draw_centered(160, 114, headline, COL_AMBER, COL_CARD, 2);
         lcd_draw_centered(160, 144, dtcs->has_scanned ? "PARTIAL COVERAGE: SRS NOT TESTED"
-                                                    : "PLUG IN CAR & PRESS ENTER", COL_WHITE, COL_CARD, 1);
+                                                    : "USE USB HOST FOR DIAGNOSTICS", COL_WHITE, COL_CARD, 1);
         lcd_draw_centered(160, 166, "UP/DN:PAGE   M:TOOLS MENU", COL_MUTED, COL_CARD, 1);
     } else {
         /* Show 4 rich 2-line rows: Big DTC code + on-device Honda/SAE description + ECU & status */
@@ -1130,12 +1130,12 @@ static void update_service_view(const service_state_t *svc, uint32_t ms) {
     }
 
     static const char *ITEMS[6] = {
-        "1. CLEAR ALL DTCS (04 + UDS 14)",
-        "2. ECU SOFT RESET (UDS 11 03)",
-        "3. EXTENDED SESSION (UDS 10 03)",
-        "4. READ ECU INFO (UDS 22 RO)",
-        "5. PRO WRITE MODE (5M UNLOCK)",
-        "6. CAN BUS MUX (HS P6/14)"
+        "1. CLEAR DTCS - DISABLED",
+        "2. ECU RESET - DISABLED",
+        "3. SESSION CHANGE - DISABLED",
+        "4. ECU INFO - USB HOST ONLY",
+        "5. PRO WRITE - DISABLED",
+        "6. HS-CAN 500K FIXED"
     };
     for (uint8_t i = 0; i < 6U; i++) {
         uint16_t y = (uint16_t)(48U + i * 21U);
@@ -1166,7 +1166,7 @@ static void update_service_view(const service_state_t *svc, uint32_t ms) {
         pbuf[pn++] = 'S'; pbuf[pn] = '\0';
         lcd_draw_str(20, 182, pbuf, COL_RED, COL_HEADER, 1);
     } else {
-        lcd_draw_str(20, 182, "SAFE READ-ONLY (PARKED FOR WRITES)", COL_GREEN, COL_HEADER, 1);
+        lcd_draw_str(20, 182, "STRICT READ-ONLY / USB HOST ONLY", COL_GREEN, COL_HEADER, 1);
     }
 }
 
