@@ -49,6 +49,9 @@ int main(void) {
     assert(!can1_tx_raw(0x18DB33F1,1,8,request)); /* Internal callers cannot send. */
     g_diagnostic_usb_tx=1;
     assert(can1_tx_raw(0x18DB33F1,1,8,request));
+    assert(!can1_tx_raw(0x18DB33F1,1,8,request));
+    g_ms=1000; assert(can1_tx_raw(0x18DB33F1,1,8,request));
+    g_ms=2000;
     assert(!can1_tx_raw(0x123,0,8,request));
     assert(!can1_tx_raw(0x800,0,8,request));
     assert(!can1_tx_raw(0x18DAF1F1,1,8,request));
