@@ -293,6 +293,7 @@ static void can1_close(void) {
 
 static int can1_open(int mode, uint32_t bitrate) {
     /* mode: 1=Listen-Only (SILM=1), 2=Read-Only OBD-II, 3=Loopback, 4=Auto-OBD (NART=1) */
+    can1_close(); /* Abort old mailboxes and invalidate software mode before reconfiguration. */
     if (mode != 3) u6_init_hscan();
     CAN1_MCR &= ~(1UL << 1);
     CAN1_MCR |= (1UL << 0);
@@ -300,8 +301,8 @@ static int can1_open(int mode, uint32_t bitrate) {
     while (!(CAN1_MSR & (1UL << 0)) && t--) {}
     if (!(CAN1_MSR & (1UL << 0))) return 0;
 
-    uint32_t mcr = (1UL << 6) | (1UL << 2) | (1UL << 0);
-    if (mode == 4 || g_diagnostic_hold) mcr |= (1UL << 4); /* NART=1: no uncontrolled retransmission */
+    /* Explicit retries belong to the diagnostic transaction, not the CAN mailbox. */
+    uint32_t mcr = (1UL << 6) | (1UL << 4) | (1UL << 2) | (1UL << 0);
     CAN1_MCR = mcr;
 
     uint32_t btr = (bitrate == 125000U) ? 0x00380017UL
@@ -323,7 +324,7 @@ static int can1_open(int mode, uint32_t bitrate) {
     CAN1_MCR &= ~(1UL << 0);
     t = 200000;
     while ((CAN1_MSR & (1UL << 0)) && t--) {}
-    if (CAN1_MSR & (1UL << 0)) return 0;
+    if (CAN1_MSR & (1UL << 0)) { can1_close(); return 0; }
 
     g_can_bitrate = bitrate;
     g_can_open = (mode == 3) ? 0 : (mode == 4 ? 2 : mode);
@@ -361,7 +362,7 @@ static int is_allowed_pro_payload(const uint8_t *req, uint8_t req_len) {
 
 static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
     if (g_can_open != 2) return 0;
-    if (dlc > 8) return 0;
+    if (dlc > 8 || id > (ext ? 0x1FFFFFFFUL : 0x7FFUL)) return 0;
 
     /* Timed hardware-unlocked Pro Write Mode (fail-closed parked-only interlock enforced) */
     if (is_pro_write_active()) return 1;
@@ -370,7 +371,7 @@ static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const u
     if (!is_std_diag_can_id(id, ext)) return 0;
 
     /* ISO-TP Flow Control (0x30) to standard 11-bit or 29-bit physical diagnostic ECUs */
-    if (d[0] == 0x30) return 1;
+    if (d[0] == 0x30) return dlc >= 3U && id != (ext ? 0x18DB33F1UL : 0x7DFUL);
 
     uint8_t pci_len = d[0];
     if (pci_len < 1U || pci_len > 7U || (uint8_t)(1U + pci_len) > dlc) return 0;
@@ -380,6 +381,10 @@ static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const u
 static int can1_tx_raw(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
     if (g_diagnostic_hold && (!g_diagnostic_usb_tx || !usb_cdc_is_configured() ||
         !is_allowed_readonly_obd_tx(id, ext, dlc, d))) return 0;
+    if (dlc > 8U || id > (ext ? 0x1FFFFFFFUL : 0x7FFUL)) return 0;
+    if ((CAN1_MCR & 1U) || (CAN1_MSR & 1U) || (CAN1_ESR & (1U << 2))) return 0;
+    /* Closed/listen-only modes cannot queue TX; silent internal loopback is the exception. */
+    if (g_can_open != 2 && (CAN1_BTR & 0xC0000000UL) != 0xC0000000UL) return 0;
     if (!(CAN1_TSR & (1UL << 26))) return 0;
     CAN1_TDT0R = dlc & 0xFU;
     CAN1_TDL0R = (uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
@@ -750,6 +755,7 @@ static void scan_route_dtcs(uint8_t index) {
 }
 
 static void run_readonly_dtc_scan(void) {
+    if (g_diagnostic_hold || g_host_control) return;
     g_dtcs.scanning = 1;
     g_dtcs.confirm_erase = 0;
     g_dtcs.erase_done_flag = 0;
@@ -1459,7 +1465,7 @@ static void handle_slcan_line(const char *s, int len) {
             id = (id << 4) | (uint32_t)n;
         }
         int dlc = hex_nibble(s[1 + id_len]);
-        if (dlc < 0 || dlc > 8 || len < 1 + id_len + 1 + dlc * 2) { usb_cdc_puts("\x07"); return; }
+        if (dlc < 0 || dlc > 8 || len != 1 + id_len + 1 + dlc * 2) { usb_cdc_puts("\x07"); return; }
         uint8_t d[8] = {0};
         for (int i = 0; i < dlc; i++) {
             int hi = hex_nibble(s[2 + id_len + i * 2]), lo = hex_nibble(s[3 + id_len + i * 2]);
