@@ -381,9 +381,18 @@ static int can1_tx_raw(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
     if (!g_diagnostic_hold || !g_diagnostic_usb_tx || !usb_cdc_is_configured() ||
         !is_allowed_readonly_obd_tx(id, ext, dlc, d)) return 0;
     if (dlc > 8U || id > (ext ? 0x1FFFFFFFUL : 0x7FFUL)) return 0;
-    if ((CAN1_MCR & 1U) || (CAN1_MSR & 1U) || (CAN1_ESR & (1U << 2))) return 0;
+    if ((CAN1_MCR & 1U) || (CAN1_MSR & 1U) || (CAN1_ESR & 7U)) return 0;
     if (g_can_open != 2 || (CAN1_BTR & 0xC0000000UL)) return 0;
     if (!(CAN1_TSR & (1UL << 26))) return 0;
+    static uint32_t last_request_ms;
+    static uint8_t have_request;
+    /* Bound application requests even if a USB client ignores host pacing.
+     * Flow-control frames are transport acknowledgments and need separate timing. */
+    if (d[0] != 0x30U) {
+        if (have_request && (g_ms - last_request_ms) < 1000U) return 0;
+        last_request_ms = g_ms;
+        have_request = 1U;
+    }
     CAN1_TDT0R = dlc & 0xFU;
     CAN1_TDL0R = (uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
     CAN1_TDH0R = (uint32_t)d[4] | ((uint32_t)d[5] << 8) | ((uint32_t)d[6] << 16) | ((uint32_t)d[7] << 24);
