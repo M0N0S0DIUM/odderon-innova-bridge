@@ -175,7 +175,8 @@ def capture(client, confirmation, record, clock=time.monotonic, sleep=time.sleep
     supported = {}; last = float('-inf'); deadline = clock()+30; count = 0
     def query(pid):
         nonlocal last, count
-        sleep(max(0, 1-(clock()-last)))
+        # Leave margin for independent host/MCU clocks and USB scheduling.
+        sleep(max(0, 1.10-(clock()-last)))
         if clock() > deadline or count >= 12: raise RuntimeError('Acquisition budget exhausted')
         check_status(client)
         last = clock(); count += 1
