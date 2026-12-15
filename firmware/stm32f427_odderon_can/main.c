@@ -157,7 +157,7 @@ static int is_vehicle_parked(void) {
 }
 
 static int is_pro_write_active(void) {
-    return !g_diagnostic_hold && g_svc.pro_unlocked && is_vehicle_parked() && ((int32_t)(g_svc.pro_expire_ms - g_ms) > 0);
+    return 0; /* V0111 vehicle-test image has no runtime write authorization. */
 }
 
 static void gpio_set_mode(GPIO_TypeDef *g, uint32_t pin, uint32_t mode) {
@@ -294,6 +294,8 @@ static void can1_close(void) {
 static int can1_open(int mode, uint32_t bitrate) {
     /* mode: 1=Listen-Only (SILM=1), 2=Read-Only OBD-II, 3=Loopback, 4=Auto-OBD (NART=1) */
     can1_close(); /* Abort old mailboxes and invalidate software mode before reconfiguration. */
+    /* This vehicle-test image is qualified only for the 500 kbit/s HS-CAN DLC path. */
+    if (g_can_mscan || bitrate != 500000U || (mode != 1 && mode != 2)) return 0;
     if (mode != 3) u6_init_hscan();
     CAN1_MCR &= ~(1UL << 1);
     CAN1_MCR |= (1UL << 0);
@@ -332,24 +334,22 @@ static int can1_open(int mode, uint32_t bitrate) {
 }
 
 static int is_std_diag_can_id(uint32_t id, int ext) {
-    return (!ext && id >= 0x700UL && id <= 0x7FFUL) ||
-           (ext && (id == 0x18DB33F1UL || (id & 0xFFFF00FFUL) == 0x18DA00F1UL));
+    return (!ext && (id == 0x7DFUL || (id >= 0x7E0UL && id <= 0x7E7UL))) ||
+           (ext && (id == 0x18DB33F1UL || ((id & 0xFFFF00FFUL) == 0x18DA00F1UL &&
+                ((id >> 8) & 0xFFU) != 0xF1U)));
 }
 
 static int is_allowed_readonly_payload(const uint8_t *req, uint8_t req_len) {
     if (req_len < 1U || req_len > 7U) return 0;
     uint8_t svc = req[0];
-    if (svc == 0x01 || svc == 0x02 || svc == 0x03 || svc == 0x06 || svc == 0x07 || svc == 0x09 || svc == 0x0A) {
-        return 1;
+    if (svc == 0x01U || svc == 0x06U || svc == 0x09U) return req_len == 2U;
+    if (svc == 0x02U) return req_len == 3U;
+    if (svc == 0x03U || svc == 0x07U || svc == 0x0AU) return req_len == 1U;
+    if (svc == 0x19U && req_len >= 2U) {
+        if (req[1] == 1U || req[1] == 2U) return req_len == 3U && req[2] != 0U;
+        if (req[1] == 0x0AU) return req_len == 2U;
     }
-    /* Strictly read-only ISO 14229 UDS 0x19 (ReadDTCInformation: subfunc 0x01/0x02/0x0A) */
-    if (svc == 0x19 && req_len >= 2U && (req[1] == 0x01 || req[1] == 0x02 || req[1] == 0x0A)) {
-        return 1;
-    }
-    /* Strictly read-only ISO 14229 UDS 0x22 (ReadDataByIdentifier: 2-byte DID) */
-    if (svc == 0x22 && req_len >= 3U) {
-        return 1;
-    }
+    if (svc == 0x22U) return req_len >= 3U && (req_len & 1U);
     return 0;
 }
 
@@ -364,9 +364,6 @@ static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const u
     if (g_can_open != 2) return 0;
     if (dlc > 8 || id > (ext ? 0x1FFFFFFFUL : 0x7FFUL)) return 0;
 
-    /* Timed hardware-unlocked Pro Write Mode (fail-closed parked-only interlock enforced) */
-    if (is_pro_write_active()) return 1;
-
     if (dlc < 2) return 0;
     if (!is_std_diag_can_id(id, ext)) return 0;
 
@@ -379,12 +376,13 @@ static int is_allowed_readonly_obd_tx(uint32_t id, int ext, uint8_t dlc, const u
 }
 
 static int can1_tx_raw(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
-    if (g_diagnostic_hold && (!g_diagnostic_usb_tx || !usb_cdc_is_configured() ||
-        !is_allowed_readonly_obd_tx(id, ext, dlc, d))) return 0;
+    /* Final mailbox boundary: every transmission must be a host-authorized read.
+     * No menu, radio, standalone poller, or Pro state can bypass this check. */
+    if (!g_diagnostic_hold || !g_diagnostic_usb_tx || !usb_cdc_is_configured() ||
+        !is_allowed_readonly_obd_tx(id, ext, dlc, d)) return 0;
     if (dlc > 8U || id > (ext ? 0x1FFFFFFFUL : 0x7FFUL)) return 0;
     if ((CAN1_MCR & 1U) || (CAN1_MSR & 1U) || (CAN1_ESR & (1U << 2))) return 0;
-    /* Closed/listen-only modes cannot queue TX; silent internal loopback is the exception. */
-    if (g_can_open != 2 && (CAN1_BTR & 0xC0000000UL) != 0xC0000000UL) return 0;
+    if (g_can_open != 2 || (CAN1_BTR & 0xC0000000UL)) return 0;
     if (!(CAN1_TSR & (1UL << 26))) return 0;
     CAN1_TDT0R = dlc & 0xFU;
     CAN1_TDL0R = (uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
@@ -1276,7 +1274,7 @@ static void emit_status_json(void) {
     usb_cdc_puts("{\"fw\":\"odderon-5310-can-1.1\",\"mcu\":\"STM32F427ZIT6\",\"mode\":\"");
     usb_cdc_puts(pro ? "pro_write" : (g_auto_obd ? "auto_obd" : (g_can_open == 0 ? "closed" : (g_can_open == 1 ? "listen_only" : "obd_readonly"))));
     usb_cdc_puts("\",\"pro_unlocked\":"); usb_cdc_puts(pro ? "true" : "false");
-    usb_cdc_puts(",\"diagnostic_hold\":"); usb_cdc_puts(g_diagnostic_hold ? "true" : "false");
+    usb_cdc_puts(",\"strict_readonly\":true,\"diagnostic_hold\":"); usb_cdc_puts(g_diagnostic_hold ? "true" : "false");
     usb_cdc_puts(",\"view\":\""); usb_cdc_puts(VNAMES[vi]);
     usb_cdc_puts("\",\"bus\":\""); usb_cdc_puts(g_can_mscan ? "mscan_p3_11" : "hscan_p6_14");
     usb_cdc_puts("\",\"wireless\":\"");
@@ -1428,14 +1426,12 @@ static void handle_slcan_line(const char *s, int len) {
         usb_cdc_puts("\x07");
         return;
     }
-    if (c == 'V') { usb_cdc_puts("V0110\r"); }
+    if (c == 'V') { usb_cdc_puts("V0111\r"); }
     else if (c == 'N') { usb_cdc_puts("N5310\r"); }
     else if (c == 'F') { usb_cdc_puts("F00\r"); }
     else if (c == 'S' && len >= 2) {
         stop_auto_obd_for_host();
-        if (s[1] == '4') { g_can_bitrate = 125000U; usb_cdc_puts("\r"); }
-        else if (s[1] == '5') { g_can_bitrate = 250000U; usb_cdc_puts("\r"); }
-        else if (s[1] == '6') { g_can_bitrate = 500000U; usb_cdc_puts("\r"); }
+        if (len == 2 && s[1] == '6') { g_can_bitrate = 500000U; usb_cdc_puts("\r"); }
         else usb_cdc_puts("\x07");
     } else if (c == 'U' && len >= 2) {
         /* Switch U6 OBD-II CAN mux: U0 = HS-CAN (pins 6&14), U1 = MS-CAN (pins 3&11) */
@@ -1634,7 +1630,8 @@ static void poll_can1_rx(void) {
         g_last_rx_id = id; g_last_rx_ext = ext; g_last_rx_dlc = dlc;
         for (uint8_t i = 0; i < 8; i++) g_last_rx_data[i] = d[i];
         /* RTR frames do not carry payload; do not refresh cached speed or gauges. */
-        if (!(rir & 2U) && (rdt & 0xFU) <= 8U) snoop_obd_mode01(id, ext, dlc, d);
+        if ((rir & 2U) || (rdt & 0xFU) > 8U) continue;
+        snoop_obd_mode01(id, ext, dlc, d);
 
         if (!usb_cdc_is_configured() || !g_can_open || g_auto_obd) continue;
         usb_cdc_puts(ext ? "T" : "t");
@@ -1790,13 +1787,14 @@ int main(void) {
     lcd_hw_init();
     lcd_init_display();
     esp32_hw_init();
-    esp32_set_enabled(1, g_ms);
+    enter_diagnostic_hold(); /* Persistent until reset; this image re-enters hold on every boot. */
     switch_view(0);
     usb_cdc_init();
     buzzer_chime();
 
     char cmd_buf[48];
     int cmd_len = 0;
+    int cmd_overflow = 0;
     uint32_t last_lcd_ms = 0;
     uint32_t btn_lockout_ms = 0;
     uint32_t btn_stable_ms = 0;
@@ -1927,9 +1925,8 @@ int main(void) {
                     set_svc_status("LOCKED BACK TO READ-ONLY");
                     buzzer_back();
                 } else if (g_ui_view == 2) {
-                    g_dtcs.confirm_erase = 1;
-                    g_dtcs.confirm_start_ms = g_ms;
-                    buzzer_alert();
+                    set_svc_status("STRICT READ-ONLY: ERASE DISABLED");
+                    buzzer_back();
                 } else if (g_ui_view == 8) {
                     g_nav.bb_confirm_clear = 1;
                     g_nav.bb_confirm_ms = g_ms;
@@ -2032,13 +2029,8 @@ int main(void) {
                         lcd_set_backlight(0);
                         need_resync = 1;
                     } else if (g_ui_view == 4) {
-                        if (g_svc.cursor == 4 && g_svc.pro_unlocked) {
-                            execute_service_action(4);
-                        } else {
-                            g_svc.confirm_action = (int)g_svc.cursor;
-                            g_svc.confirm_start_ms = g_ms;
-                            buzzer_alert();
-                        }
+                        set_svc_status("STRICT USB DIAGNOSTICS ONLY");
+                        buzzer_back();
                     } else if (g_ui_view == 5) {
                         buzzer_click();
                         perf_reset_run();
@@ -2053,9 +2045,8 @@ int main(void) {
                         buzzer_tick();
                     }
                 } else if (trigger & (1U << 6)) {             /* #7 LINK -> Toggle Wi-Fi + BLE Radio */
-                    int was_on = (esp32_get_status()->state != ESP_OFF);
-                    if (was_on) buzzer_back(); else buzzer_chime();
-                    esp32_set_enabled(!was_on, g_ms);
+                    esp32_set_enabled(0, g_ms);
+                    buzzer_back();
                     need_resync = 1;
                 }
             }
@@ -2075,15 +2066,17 @@ int main(void) {
         uint8_t ch;
         while (usb_cdc_read_byte(&ch)) {
             if (ch == '\r' || ch == '\n') {
-                if (cmd_len > 0) {
+                if (cmd_overflow) { usb_cdc_puts("\x07"); usb_cdc_flush(); }
+                else if (cmd_len > 0) {
                     cmd_buf[cmd_len] = '\0';
                     handle_slcan_line(cmd_buf, cmd_len);
-                    cmd_len = 0;
                     usb_cdc_flush();
                 }
-            } else if (cmd_len < (int)sizeof(cmd_buf) - 1) {
+                cmd_len = 0;
+                cmd_overflow = 0;
+            } else if (!cmd_overflow && cmd_len < (int)sizeof(cmd_buf) - 1) {
                 cmd_buf[cmd_len++] = (char)ch;
-            }
+            } else cmd_overflow = 1;
         }
 
         if (force_lcd || (g_ms - last_lcd_ms) >= 150U) {
