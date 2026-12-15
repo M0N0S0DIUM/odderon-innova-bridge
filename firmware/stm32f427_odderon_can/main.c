@@ -1804,6 +1804,8 @@ int main(void) {
     char cmd_buf[48];
     int cmd_len = 0;
     int cmd_overflow = 0;
+    uint32_t usb_epoch = usb_cdc_link_epoch();
+    int usb_was_configured = 0;
     uint32_t last_lcd_ms = 0;
     uint32_t btn_lockout_ms = 0;
     uint32_t btn_stable_ms = 0;
@@ -1815,6 +1817,16 @@ int main(void) {
 
     while (1) {
         usb_cdc_poll();
+        uint32_t new_epoch = usb_cdc_link_epoch();
+        int usb_now = usb_cdc_is_configured();
+        if (new_epoch != usb_epoch || (usb_was_configured && !usb_now)) {
+            can1_close();
+            cmd_len = cmd_overflow = 0;
+            uint8_t discarded;
+            while (usb_cdc_read_byte(&discarded)) {}
+        }
+        usb_epoch = new_epoch;
+        usb_was_configured = usb_now;
         poll_can1_rx();
         poll_standalone_obd();
         esp32_poll(g_ms);
@@ -2073,7 +2085,7 @@ int main(void) {
 
         /* USB-C SLCAN command stream */
         uint8_t ch;
-        while (usb_cdc_read_byte(&ch)) {
+        while (usb_cdc_is_configured() && usb_cdc_read_byte(&ch)) {
             if (ch == '\r' || ch == '\n') {
                 if (cmd_overflow) { usb_cdc_puts("\x07"); usb_cdc_flush(); }
                 else if (cmd_len > 0) {
