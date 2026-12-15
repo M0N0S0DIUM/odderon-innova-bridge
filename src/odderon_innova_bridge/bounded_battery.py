@@ -30,13 +30,18 @@ def decode_battery_sample(pid, payload):
     if pid == 0x42:
         return {'ecu_supply_v': int.from_bytes(data, 'big')/1000}
     if pid == 0x9A:
+        voltage = int.from_bytes(data[2:4], 'big')/64 if data[0]&2 else None
+        current = int.from_bytes(data[4:6], 'big', signed=True)/10 if data[0]&4 else None
         return {'charging_state_raw': data[1] if data[0]&1 else None,
-                'pack_voltage_v': int.from_bytes(data[2:4], 'big')/64 if data[0]&2 else None,
-                'pack_current_a': int.from_bytes(data[4:6], 'big', signed=True)/10 if data[0]&4 else None}
+                'pack_voltage_v': voltage, 'pack_current_a': current,
+                'pack_power_kw_raw_polarity': round(voltage*current/1000, 3)
+                if voltage is not None and current is not None else None}
     decoded = {name: data[offset]-40 if data[0] & (1 << bit) else None
                for name,offset,bit in (('cell_min_c',1,0),('cell_max_c',2,1),('cell_avg_c',3,2),
                                        ('bus_bar_c',4,3),('battery_coolant_c',5,4))}
     decoded['thermal_state_raw'] = data[6] if data[0] & 0x20 else None
+    low, high = decoded['cell_min_c'], decoded['cell_max_c']
+    decoded['cell_temperature_spread_c'] = high-low if low is not None and high is not None and high >= low else None
     return decoded
 
 
@@ -163,7 +168,7 @@ def validate_confirmation(confirmation):
 
 def capture(client, confirmation, record, clock=time.monotonic, sleep=time.sleep):
     validate_confirmation(confirmation)
-    if client.send_cmd('V') not in ('V0101', 'V0102', 'V0110'): raise RuntimeError('Diagnostic-hold firmware required')
+    if client.send_cmd('V') not in ('V0101', 'V0102', 'V0110', 'V0111'): raise RuntimeError('Diagnostic-hold firmware required')
     if client.send_cmd('~DHOLD') != 'DIAGNOSTIC_HOLD': raise RuntimeError('Hold not acknowledged')
     check_status(client, closed=True)
     if client.send_cmd('S6') or client.send_cmd('O'): raise RuntimeError('CAN initialization failed')
@@ -231,7 +236,7 @@ def main():
         try:
             with BoundedClient(args.port, record) as client:
                 if args.confirm_usb_only:
-                    if client.send_cmd('V') not in ('V0101', 'V0102', 'V0110') or client.send_cmd('N') != 'N5310':
+                    if client.send_cmd('V') not in ('V0101', 'V0102', 'V0110', 'V0111') or client.send_cmd('N') != 'N5310':
                         raise RuntimeError('Unexpected scanner version or serial reply')
                     before = json.loads(client.send_cmd('?'))
                     if before.get('mode') != 'closed' or int(before['tx_hex'], 16) != 0:
