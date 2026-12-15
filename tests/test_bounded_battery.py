@@ -33,14 +33,14 @@ class FakeClient:
 class BoundedBatteryTests(unittest.TestCase):
     def test_supported_fields_use_documented_signed_scaling_and_keep_unavailable_fields(self):
         values=decode_battery_sample(0x9A,bytes.fromhex('419A06004B00FF85'))
-        self.assertEqual(values,{'charging_state_raw':None,'pack_voltage_v':300.0,'pack_current_a':-12.3})
+        self.assertEqual(values,{'charging_state_raw':None,'pack_voltage_v':300.0,'pack_current_a':-12.3,'pack_power_kw_raw_polarity':-3.69})
         values_chg=decode_battery_sample(0x9A,bytes.fromhex('419A07024B00FF85'))
-        self.assertEqual(values_chg,{'charging_state_raw':2,'pack_voltage_v':300.0,'pack_current_a':-12.3})
+        self.assertEqual(values_chg,{'charging_state_raw':2,'pack_voltage_v':300.0,'pack_current_a':-12.3,'pack_power_kw_raw_polarity':-3.69})
         self.assertEqual(decode_battery_sample(0x9A,bytes.fromhex('419A00004B00FF85')),
-                         {'charging_state_raw':None,'pack_voltage_v':None,'pack_current_a':None})
+                         {'charging_state_raw':None,'pack_voltage_v':None,'pack_current_a':None,'pack_power_kw_raw_polarity':None})
         temps=decode_battery_sample(0xB7,bytes.fromhex('41B7073C5046000000'))
         self.assertEqual(temps,{'cell_min_c':20,'cell_max_c':40,'cell_avg_c':30,
-                               'bus_bar_c':None,'battery_coolant_c':None,'thermal_state_raw':None})
+                               'bus_bar_c':None,'battery_coolant_c':None,'thermal_state_raw':None,'cell_temperature_spread_c':20})
         temps_ts=decode_battery_sample(0xB7,bytes.fromhex('41B7273C5046000003'))
         self.assertEqual(temps_ts['thermal_state_raw'],3)
         self.assertAlmostEqual(decode_battery_sample(0x5B,bytes.fromhex('415B35'))['soc_pct'],20.7843137)
@@ -66,7 +66,9 @@ class BoundedBatteryTests(unittest.TestCase):
         result=capture(client,self.confirmation(),lambda event:None,clock=lambda:now[0],sleep=sleep)
         self.assertEqual(client.requests,[0,0x20,0x40,0x60,0x80,0xA0,0x0D,0x5B,0x42,0x9A,0xB7])
         self.assertEqual(result['9A']['status'],'captured')
-        self.assertEqual(sleeps,[0]+[1]*10)
+        self.assertEqual(len(sleeps),11)
+        self.assertAlmostEqual(sleeps[0],0)
+        for delay in sleeps[1:]: self.assertAlmostEqual(delay,1.10)
         self.assertTrue(set(client.commands)<={'V','~DHOLD','?','S6','O'})
 
     def test_confirmation_and_motion_stop_before_battery_queries(self):

@@ -110,6 +110,13 @@ static uint8_t  g_tx_buf[4096];
 static uint32_t g_tx_wr = 0, g_tx_rd = 0;
 static int      g_ep1_tx_busy = 0;
 static int      g_ep1_need_zlp = 0;
+static uint32_t g_link_epoch;
+
+static void invalidate_bulk_stream(void) {
+    g_rx_rd = g_rx_wr = 0;
+    g_tx_rd = g_tx_wr = 0;
+    g_link_epoch++;
+}
 
 static void delay_loops(volatile uint32_t n) { while (n--) __asm__ volatile("nop"); }
 
@@ -238,6 +245,7 @@ static void handle_setup(void) {
             ep0_send_zlp();
             return;
         } else if (bReq == 0x09U) { /* SET_CONFIGURATION */
+            invalidate_bulk_stream();
             g_configured = (wValue != 0);
             if (g_configured) configure_endpoints();
             ep0_send_zlp();
@@ -272,6 +280,7 @@ static void handle_setup(void) {
 }
 
 static void handle_usb_reset(void) {
+    invalidate_bulk_stream();
     g_configured = 0;
     g_ep1_tx_busy = 0;
     g_ep1_need_zlp = 0;
@@ -397,6 +406,9 @@ void usb_cdc_poll(void) {
                     if (next != g_rx_rd) {
                         g_rx_buf[g_rx_wr] = tmp[i];
                         g_rx_wr = next;
+                    } else {
+                        invalidate_bulk_stream();
+                        break;
                     }
                 }
             } else if (cnt > 0U) {
@@ -451,6 +463,8 @@ int usb_cdc_is_configured(void) {
     /* VBUS sensing is disabled. The core suspends when USB stops sending frames. */
     return g_configured && !(DSTS & 1UL); /* SUSPSTS */
 }
+
+uint32_t usb_cdc_link_epoch(void) { return g_link_epoch; }
 
 int usb_cdc_read_byte(uint8_t *out) {
     if (g_rx_rd == g_rx_wr) return 0;
