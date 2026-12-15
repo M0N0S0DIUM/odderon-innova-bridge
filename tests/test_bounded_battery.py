@@ -33,14 +33,14 @@ class FakeClient:
 class BoundedBatteryTests(unittest.TestCase):
     def test_supported_fields_use_documented_signed_scaling_and_keep_unavailable_fields(self):
         values=decode_battery_sample(0x9A,bytes.fromhex('419A06004B00FF85'))
-        self.assertEqual(values,{'charging_state_raw':None,'pack_voltage_v':300.0,'pack_current_a':-12.3})
+        self.assertEqual(values,{'charging_state_raw':None,'pack_voltage_v':300.0,'pack_current_a':-12.3,'pack_power_kw_raw_polarity':-3.69})
         values_chg=decode_battery_sample(0x9A,bytes.fromhex('419A07024B00FF85'))
-        self.assertEqual(values_chg,{'charging_state_raw':2,'pack_voltage_v':300.0,'pack_current_a':-12.3})
+        self.assertEqual(values_chg,{'charging_state_raw':2,'pack_voltage_v':300.0,'pack_current_a':-12.3,'pack_power_kw_raw_polarity':-3.69})
         self.assertEqual(decode_battery_sample(0x9A,bytes.fromhex('419A00004B00FF85')),
-                         {'charging_state_raw':None,'pack_voltage_v':None,'pack_current_a':None})
+                         {'charging_state_raw':None,'pack_voltage_v':None,'pack_current_a':None,'pack_power_kw_raw_polarity':None})
         temps=decode_battery_sample(0xB7,bytes.fromhex('41B7073C5046000000'))
         self.assertEqual(temps,{'cell_min_c':20,'cell_max_c':40,'cell_avg_c':30,
-                               'bus_bar_c':None,'battery_coolant_c':None,'thermal_state_raw':None})
+                               'bus_bar_c':None,'battery_coolant_c':None,'thermal_state_raw':None,'cell_temperature_spread_c':20})
         temps_ts=decode_battery_sample(0xB7,bytes.fromhex('41B7273C5046000003'))
         self.assertEqual(temps_ts['thermal_state_raw'],3)
         self.assertAlmostEqual(decode_battery_sample(0x5B,bytes.fromhex('415B35'))['soc_pct'],20.7843137)
