@@ -66,7 +66,9 @@ class BoundedBatteryTests(unittest.TestCase):
         result=capture(client,self.confirmation(),lambda event:None,clock=lambda:now[0],sleep=sleep)
         self.assertEqual(client.requests,[0,0x20,0x40,0x60,0x80,0xA0,0x0D,0x5B,0x42,0x9A,0xB7])
         self.assertEqual(result['9A']['status'],'captured')
-        self.assertEqual(sleeps,[0]+[1]*10)
+        self.assertEqual(len(sleeps),11)
+        self.assertAlmostEqual(sleeps[0],0)
+        for delay in sleeps[1:]: self.assertAlmostEqual(delay,1.10)
         self.assertTrue(set(client.commands)<={'V','~DHOLD','?','S6','O'})
 
     def test_confirmation_and_motion_stop_before_battery_queries(self):
