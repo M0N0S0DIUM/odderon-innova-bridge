@@ -727,15 +727,19 @@ static void scan_route_dtcs(uint8_t index) {
     int received = obd_query_route(route, list_req, 3, &reply, 1, DIAG_P2_MS);
     diag_status_t status = received ? diag_classify_dtcs(reply.payload, reply.len, 0x19U, DIAG_DTC_STATUS_MASK)
                                     : g_diag_last;
-    if (status == DIAG_RESPONDED_NO_DTCS && ((have_count && reported) || g_diag_rx.overflow))
-        status = DIAG_COMMUNICATION_ERROR;
+    /* A positive list can still be incomplete. Preserve reported faults below,
+     * but do not label a count mismatch or receive overflow as a clean scan. */
+    int list_valid = status == DIAG_RESPONDED_DTCS_PRESENT || status == DIAG_RESPONDED_NO_DTCS;
+    int incomplete = list_valid && (g_diag_rx.overflow ||
+        (have_count && reported != (reply.len - 3U) / 4U));
+    if (incomplete) status = DIAG_COMMUNICATION_ERROR;
     g_scan_results[index].status = status;
     g_scan_results[index].nrc = g_diag_rx.used && !received ? g_diag_rx.peer[0].nrc : 0U;
     if (status == DIAG_RESPONDED_DTCS_PRESENT || status == DIAG_RESPONDED_NO_DTCS) {
         g_dtcs.dtc_replies++;
         g_scan_results[index].availability = reply.payload[2];
     }
-    if (status != DIAG_RESPONDED_DTCS_PRESENT) return;
+    if (!list_valid) return;
     for (uint16_t p = 3; p < reply.len; p += 4U) {
         const uint8_t *record = reply.payload + p;
         uint8_t kind = (record[3] & reply.payload[2] & 8U) ? 19U : 20U;
@@ -754,6 +758,7 @@ static void run_readonly_dtc_scan(void) {
     g_dtcs.total_listed = 0; g_dtcs.scroll_top = 0; g_dtcs.modules_found = 0;
     g_uds_found_cnt = 0;
     g_dtcs.dtc_replies = 0;
+    g_dtcs.coverage_probed = 0;
     g_scan_count = 0;
     lcd_update_live(g_ui_view, g_can_open, g_auto_obd, g_can_bitrate,
                     g_rx_frames, g_tx_frames, g_tx_blocked, CAN1_ESR,
@@ -814,6 +819,7 @@ static void run_readonly_dtc_scan(void) {
         for (uint8_t i = 0; i < g_scan_count; i++) {
             if (!((GPIOG->IDR >> 0) & 1U)) break;
             scan_route_dtcs(i);
+            if (g_scan_results[i].status != DIAG_NOT_TESTED) g_dtcs.coverage_probed++;
         }
     }
 
@@ -821,7 +827,6 @@ static void run_readonly_dtc_scan(void) {
     g_dtcs.scanning = 0;
     g_dtcs.has_scanned = 1;
     g_dtcs.last_scan_ms = g_ms;
-    g_dtcs.coverage_probed = g_scan_count;
     if (g_dtcs.stored_cnt > 0 || g_dtcs.uds_cnt > 0 || g_dtcs.mil_on) buzzer_alert();
     else if (g_dtcs.dtc_replies > 0) buzzer_chime();
     else buzzer_back();
