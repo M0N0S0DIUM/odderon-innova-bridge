@@ -515,10 +515,13 @@ static void perf_sample_tick(void) {
 /* ---- Passive Mode 01 Snoop into Live Gauge Cache ---- */
 static void snoop_obd_mode01(uint32_t id, int ext, uint8_t dlc, const uint8_t *d) {
     int is_reply = (!ext && id >= 0x7E8UL && id <= 0x7EFUL) ||
-                   (ext && (id & 0xFFFF0000UL) == 0x18DA0000UL);
-    if (!is_reply || dlc < 4 || d[0] < 3 || d[0] > 7 || d[1] != 0x41) return;
+                   (ext && (id & 0xFFFFFF00UL) == 0x18DAF100UL && (id & 0xFFU) != 0xF1U);
+    /* Only consume bytes within the declared ISO-TP single-frame payload. */
+    if (!is_reply || dlc < 4U || dlc > 8U || d[0] < 3U || d[0] > 7U || d[0] >= dlc || d[1] != 0x41U) return;
     int is_primary = (!ext && id == 0x7E8UL) || (ext && id == 0x18DAF110UL);
     uint8_t pid = d[2];
+    if ((pid == 0x01U && d[0] < 6U) ||
+        ((pid == 0x0CU || pid == 0x42U) && d[0] < 4U)) return;
     g_obd.last_obd_ms = g_ms;
     if (!g_car_linked_beeped) {
         g_car_linked_beeped = 1;
@@ -1619,7 +1622,8 @@ static void poll_can1_rx(void) {
         };
         g_last_rx_id = id; g_last_rx_ext = ext; g_last_rx_dlc = dlc;
         for (uint8_t i = 0; i < 8; i++) g_last_rx_data[i] = d[i];
-        snoop_obd_mode01(id, ext, dlc, d);
+        /* RTR frames do not carry payload; do not refresh cached speed or gauges. */
+        if (!(rir & 2U) && (rdt & 0xFU) <= 8U) snoop_obd_mode01(id, ext, dlc, d);
 
         if (!usb_cdc_is_configured() || !g_can_open || g_auto_obd) continue;
         usb_cdc_puts(ext ? "T" : "t");
