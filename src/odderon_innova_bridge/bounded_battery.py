@@ -212,6 +212,7 @@ def capture(client, confirmation, record, clock=time.monotonic, sleep=time.sleep
                         if pid in supported.get(ecu, ())}
             if not readings:
                 raise RuntimeError('No response from an ECU advertising this PID; stop')
+            result[f'{pid:02X}']['readings_by_ecu'] = readings
             record({'scaled_ecu_reports': readings, 'pid': f'{pid:02X}',
                     'qualification': 'ECU-reported; physical context and current polarity not independently validated'})
     return result
